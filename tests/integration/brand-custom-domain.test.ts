@@ -5,15 +5,22 @@ import { GET as getAgentLink } from '@/app/api/agent/links/[slug]/route';
 import { GET as getHealth } from '@/app/api/health/route';
 import { GET as getPublicEventTypes } from '@/app/api/public/event-types/route';
 import { GET as getPublicEventType } from '@/app/api/public/event-types/[slug]/route';
+import { GET as getPublicPoll } from '@/app/api/public/polls/[token]/route';
 import { GET as getLlmsTxt } from '@/app/llms.txt/route';
 import { makeManageUrl } from '@/lib/booking/create';
+import { generateToken } from '@/lib/crypto';
+import { resolveCustomDomainChange } from '@/lib/brand/custom-domain-update';
 import { PROBE_HEADER, registerProbeNonce } from '@/lib/brand/dns-check';
+import { resolveBrandByHostname } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { _resetForTests as resetRateLimits } from '@/lib/ratelimit';
+import { _resetCacheForTests as resetSiteUrlCache, setPublicUrl } from '@/lib/site-url/store';
 
 async function clearDb() {
   await db.user.deleteMany({});
   await db.connectedAccount.deleteMany({});
+  await db.siteSetting.deleteMany({});
+  resetSiteUrlCache();
 }
 
 async function seedFixture() {
@@ -245,5 +252,56 @@ describe('brand custom domain public isolation and URL generation', () => {
     );
     expect(unknown.status).toBe(200);
     expect(unknown.headers.get(PROBE_HEADER)).toBeNull();
+  });
+
+  it('prevents a SiteSetting publicUrl override from being saved or resolved as a brand host', async () => {
+    const { feltBrand } = await seedFixture();
+    await setPublicUrl('https://book.override.dev');
+
+    const rejected = await resolveCustomDomainChange('book.override.dev', null);
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.status).toBe(422);
+
+    // Even if a brand already held that domain before the site URL override changed,
+    // routing must never scope the primary public site to that brand.
+    await db.brand.update({
+      where: { id: feltBrand.id },
+      data: { customDomain: 'book.override.dev', customDomainVerifiedAt: new Date() },
+    });
+    expect(await resolveBrandByHostname('book.override.dev')).toBeNull();
+  });
+
+  it('scopes GET /api/public/polls/[token] to the brand host and disables Google import on custom brand domains', async () => {
+    const { personalEt, feltEt } = await seedFixture();
+
+    await db.groupPoll.create({ data: { eventTypeId: feltEt.id, allowGoogle: true } });
+    await db.groupPoll.create({ data: { eventTypeId: personalEt.id, allowGoogle: true } });
+
+    const feltTok = generateToken(24);
+    const personalTok = generateToken(24);
+    await db.bookingInvite.create({
+      data: { eventTypeId: feltEt.id, tokenHash: feltTok.hash },
+    });
+    await db.bookingInvite.create({
+      data: { eventTypeId: personalEt.id, tokenHash: personalTok.hash },
+    });
+
+    const feltPollRes = await getPublicPoll(
+      new NextRequest(`https://book.felt.dev/api/public/polls/${feltTok.token}?tz=UTC`, {
+        headers: { 'x-forwarded-host': 'book.felt.dev' },
+      }),
+      { params: { token: feltTok.token } },
+    );
+    expect(feltPollRes.status).toBe(200);
+    const feltPollBody = (await feltPollRes.json()) as { google: { enabled: boolean } };
+    expect(feltPollBody.google.enabled).toBe(false);
+
+    const personalPollOnFelt = await getPublicPoll(
+      new NextRequest(`https://book.felt.dev/api/public/polls/${personalTok.token}?tz=UTC`, {
+        headers: { 'x-forwarded-host': 'book.felt.dev' },
+      }),
+      { params: { token: personalTok.token } },
+    );
+    expect(personalPollOnFelt.status).toBe(404);
   });
 });

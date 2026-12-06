@@ -59,7 +59,7 @@ export type DomainValidationResult =
  */
 export function validateCustomDomain(
   raw: string,
-  opts?: { publicUrl?: string; adminOrigin?: string },
+  opts?: { publicUrl?: string; effectivePublicUrl?: string; adminOrigin?: string },
 ): DomainValidationResult {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -120,6 +120,14 @@ export function validateCustomDomain(
     };
   }
 
+  const effectivePublicHost = safeHostname(opts?.effectivePublicUrl);
+  if (effectivePublicHost && domain === effectivePublicHost) {
+    return {
+      ok: false,
+      error: `${domain} is already your primary Slotty domain.`,
+    };
+  }
+
   const adminHost = safeHostname(opts?.adminOrigin ?? env.SLOTTY_ADMIN_ORIGIN);
   if (adminHost && domain === adminHost) {
     return {
@@ -163,7 +171,7 @@ export function extractRequestHost(
  */
 export async function resolveBrandByHostname(
   hostname: string | null,
-  opts?: { publicUrl?: string; adminOrigin?: string },
+  opts?: { publicUrl?: string; effectivePublicUrl?: string; adminOrigin?: string },
 ): Promise<ResolvedBrandHost | null> {
   if (!hostname) return null;
   const normalized = hostname.trim().toLowerCase().replace(/\.+$/, '');
@@ -171,6 +179,9 @@ export async function resolveBrandByHostname(
 
   const publicHost = safeHostname(opts?.publicUrl ?? env.SLOTTY_PUBLIC_URL);
   if (publicHost && normalized === publicHost) return null;
+
+  const effectivePublicHost = safeHostname(opts?.effectivePublicUrl ?? (await getPublicUrl()));
+  if (effectivePublicHost && normalized === effectivePublicHost) return null;
 
   const adminHost = safeHostname(opts?.adminOrigin ?? env.SLOTTY_ADMIN_ORIGIN);
   if (adminHost && normalized === adminHost) return null;

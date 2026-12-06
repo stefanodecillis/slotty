@@ -19,6 +19,23 @@ export const dynamic = 'force-dynamic';
 
 interface PageProps {
   params: { token: string };
+  searchParams?: Record<string, string | string[] | undefined>;
+}
+
+function serializeSearchParams(
+  searchParams: Record<string, string | string[] | undefined> | undefined,
+): string {
+  if (!searchParams) return '';
+  const qs = new URLSearchParams();
+  for (const [key, value] of Object.entries(searchParams)) {
+    if (typeof value === 'string') {
+      qs.append(key, value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) qs.append(key, item);
+    }
+  }
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : '';
 }
 
 /**
@@ -37,7 +54,7 @@ interface PageProps {
  * Group invitations (availability polls) render the poll instead, and once
  * the owner has booked the common time, a "time confirmed" panel.
  */
-export default async function InvitePage({ params }: PageProps) {
+export default async function InvitePage({ params, searchParams }: PageProps) {
   const activeBrand = await resolveBrandFromHeaderFn(headers);
   const resolved = await resolveInviteByRawToken(params.token);
 
@@ -65,7 +82,8 @@ export default async function InvitePage({ params }: PageProps) {
   if (!activeBrand) {
     const brandOrigin = getBrandOrigin(brand);
     if (brandOrigin) {
-      redirect(`${brandOrigin}/i/${encodeURIComponent(params.token)}`);
+      const qs = serializeSearchParams(searchParams);
+      redirect(`${brandOrigin}/i/${encodeURIComponent(params.token)}${qs}`);
     }
   }
 

@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 
 import { db } from '@/lib/db';
+import { getPublicUrl } from '@/lib/site-url/store';
 import { validateCustomDomain } from './domain';
 
 export const DOMAIN_TAKEN_ERROR = 'This custom domain is already used by another brand.';
@@ -26,7 +27,7 @@ export async function resolveCustomDomainChange(
     return { ok: true, customDomain: null, customDomainVerifiedAt: null };
   }
 
-  const validated = validateCustomDomain(raw);
+  const validated = validateCustomDomain(raw, { effectivePublicUrl: await getPublicUrl() });
   if (!validated.ok) {
     return {
       ok: false,

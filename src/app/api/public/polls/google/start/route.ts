@@ -14,6 +14,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
 import { isSameOriginRequest } from '@/lib/auth/csrf';
+import { resolveBrandByHost } from '@/lib/brand/domain';
 import { env } from '@/lib/env';
 import { getClientIp } from '@/lib/http/client-ip';
 import { consume } from '@/lib/ratelimit';
@@ -39,7 +40,16 @@ export async function POST(req: NextRequest): Promise<Response> {
   if (typeof inviteToken !== 'string' || !inviteToken || inviteToken.length > 200) {
     return NextResponse.json({ error: 'Missing invite token' }, { status: 400 });
   }
-  const back = new URL(`/i/${encodeURIComponent(inviteToken)}`, env.SLOTTY_PUBLIC_URL);
+  const activeBrand = await resolveBrandByHost(req.headers);
+  const backBase = activeBrand ? `https://${activeBrand.customDomain}` : env.SLOTTY_PUBLIC_URL;
+  const back = new URL(`/i/${encodeURIComponent(inviteToken)}`, backBase);
+
+  // Participant OAuth callback is registered on SLOTTY_PUBLIC_URL only, so a
+  // host-only state cookie set on a custom brand domain cannot arrive there.
+  if (activeBrand) {
+    back.searchParams.set('google', 'failed');
+    return NextResponse.redirect(back, { status: 303 });
+  }
 
   const decision = consume('public-poll-google', getClientIp(req.headers), RATE_LIMIT);
   if (!decision.allowed) {

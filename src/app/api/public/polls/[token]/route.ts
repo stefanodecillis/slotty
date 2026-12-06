@@ -14,6 +14,8 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { DateTime } from 'luxon';
 
+import { resolveInviteByRawToken } from '@/lib/booking/invite';
+import { resolveBrandByHost } from '@/lib/brand/domain';
 import { getClientIp } from '@/lib/http/client-ip';
 import { consume } from '@/lib/ratelimit';
 import { getPublicPollView, PollError, submitPollResponse } from '@/lib/group-poll/service';
@@ -68,8 +70,25 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
     return NextResponse.json({ error: 'Invalid IANA timezone' }, { status: 400 });
   }
 
+  const activeBrand = await resolveBrandByHost(req.headers);
+  if (activeBrand) {
+    const resolved = await resolveInviteByRawToken(params.token);
+    if (!resolved.eventType || resolved.eventType.archived || resolved.eventType.brandId !== activeBrand.id) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE });
+    }
+  }
+
   try {
     const view = await getPublicPollView(params.token, tz, req.headers.get(PARTICIPANT_HEADER));
+    // Participant Google OAuth callback is registered only on SLOTTY_PUBLIC_URL,
+    // so host-only OAuth state cookies cannot round-trip on a custom brand host.
+    // Hide the import button on brand domains so participants answer by hand.
+    if (activeBrand && view.google.enabled) {
+      return NextResponse.json(
+        { ...view, google: { ...view.google, enabled: false } },
+        { headers: NO_STORE },
+      );
+    }
     return NextResponse.json(view, { headers: NO_STORE });
   } catch (err) {
     return pollErrorResponse(err);
@@ -98,6 +117,14 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<R
   }
   if (!isValidIanaTz(parsed.data.timezone)) {
     return NextResponse.json({ error: 'Invalid IANA timezone' }, { status: 400 });
+  }
+
+  const activeBrand = await resolveBrandByHost(req.headers);
+  if (activeBrand) {
+    const resolved = await resolveInviteByRawToken(params.token);
+    if (!resolved.eventType || resolved.eventType.archived || resolved.eventType.brandId !== activeBrand.id) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE });
+    }
   }
 
   try {
