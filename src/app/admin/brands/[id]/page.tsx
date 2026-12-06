@@ -4,7 +4,9 @@ import { ChevronLeft } from 'lucide-react';
 
 import { requireUserOrRedirect } from '@/lib/auth/session';
 import { db } from '@/lib/db';
+import { getPublicUrl } from '@/lib/site-url/store';
 
+import { BrandDomainPanel } from '../_components/brand-domain-panel';
 import { BrandForm } from '../_components/brand-form';
 
 export const dynamic = 'force-dynamic';
@@ -24,6 +26,8 @@ export default async function BrandEditPage({ params }: PageProps) {
   });
 
   if (!brand || brand.userId !== user.id) notFound();
+
+  const publicHost = new URL(await getPublicUrl()).hostname;
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col">
@@ -49,6 +53,16 @@ export default async function BrandEditPage({ params }: PageProps) {
           faviconPath: brand.faviconPath,
           attachedEventTypes: brand._count.eventTypes,
         }}
+      />
+      {/* Sibling of BrandForm (not inside it) so the panel never nests a form. */}
+      <BrandDomainPanel
+        brandId={brand.id}
+        brandName={brand.name}
+        brandPrimaryColor={brand.primaryColor}
+        brandAccentColor={brand.accentColor}
+        initialDomain={brand.customDomain}
+        initialVerifiedAt={brand.customDomainVerifiedAt?.toISOString() ?? null}
+        publicHost={publicHost}
       />
     </div>
   );

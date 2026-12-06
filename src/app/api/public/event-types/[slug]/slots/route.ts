@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { DateTime } from 'luxon';
 
+import { resolveBrandByHost } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { getClientIp } from '@/lib/http/client-ip';
 import { computeSlots, validateSlotsWindow } from '@/lib/scheduling/compute';
@@ -74,6 +75,7 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
     );
   }
 
+  const activeBrand = await resolveBrandByHost(req.headers);
   const eventType = await db.eventType.findUnique({
     where: { slug: params.slug },
   });
@@ -82,6 +84,9 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
   // availability after a single visit. The /i/[token] page renders slots
   // through computeSlots directly without going through this API.
   if (!eventType || eventType.archived || eventType.inviteOnly) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
+  if (activeBrand && eventType.brandId !== activeBrand.id) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 

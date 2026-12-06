@@ -7,11 +7,18 @@ import { csrf } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
 import { db } from '@/lib/db';
 import { brandUpsertSchema } from '@/lib/brand/types';
+import {
+  DOMAIN_TAKEN_ERROR,
+  isCustomDomainConflict,
+  resolveCustomDomainChange,
+} from '@/lib/brand/custom-domain-update';
 import { logger } from '@/lib/logger';
 
 export const dynamic = 'force-dynamic';
 
 type RouteContext = { params: { id: string } };
+
+const brandUpdateSchema = brandUpsertSchema.partial();
 
 async function loadOwnedBrand(brandId: string, userId: string) {
   const brand = await db.brand.findUnique({ where: { id: brandId } });
@@ -33,6 +40,8 @@ export async function GET(_req: NextRequest, { params }: RouteContext): Promise<
     accentColor: brand.accentColor,
     logoPath: brand.logoPath,
     faviconPath: brand.faviconPath,
+    customDomain: brand.customDomain,
+    customDomainVerifiedAt: brand.customDomainVerifiedAt?.toISOString() ?? null,
     attachedEventTypes: attached,
   });
 }
@@ -49,7 +58,10 @@ async function putHandler(req: NextRequest, { params }: RouteContext): Promise<R
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
   }
 
-  const parsed = brandUpsertSchema.safeParse(body);
+  // Every field is optional on update so the custom-domain panel can save
+  // `{ customDomain }` alone without clobbering name/colors edited elsewhere.
+  // Omitted fields are left untouched.
+  const parsed = brandUpdateSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: 'Validation error', issues: parsed.error.flatten() },
@@ -57,16 +69,52 @@ async function putHandler(req: NextRequest, { params }: RouteContext): Promise<R
     );
   }
 
-  await db.brand.update({
-    where: { id: brand.id },
-    data: {
-      name: parsed.data.name,
-      primaryColor: parsed.data.primaryColor,
-      accentColor: parsed.data.accentColor,
-    },
-  });
+  let customDomain = brand.customDomain;
+  let customDomainVerifiedAt = brand.customDomainVerifiedAt;
+  if (parsed.data.customDomain !== undefined) {
+    const change = await resolveCustomDomainChange(parsed.data.customDomain, brand);
+    if (!change.ok) return NextResponse.json(change.body, { status: change.status });
+    customDomain = change.customDomain;
+    customDomainVerifiedAt = change.customDomainVerifiedAt;
+  }
 
-  return NextResponse.json({ id: brand.id });
+  try {
+    await db.brand.update({
+      where: { id: brand.id },
+      data: {
+        name: parsed.data.name,
+        primaryColor: parsed.data.primaryColor,
+        accentColor: parsed.data.accentColor,
+        ...(parsed.data.customDomain !== undefined
+          ? { customDomain, customDomainVerifiedAt }
+          : {}),
+      },
+    });
+  } catch (err) {
+    if (customDomain && isCustomDomainConflict(err)) {
+      return NextResponse.json({ error: DOMAIN_TAKEN_ERROR }, { status: 409 });
+    }
+    throw err;
+  }
+
+  if (parsed.data.customDomain !== undefined && customDomain !== brand.customDomain) {
+    logger.info(
+      {
+        event: 'brand.custom_domain_changed',
+        userId: user.id,
+        brandId: brand.id,
+        customDomain,
+        previous: brand.customDomain,
+      },
+      'brand custom domain changed',
+    );
+  }
+
+  return NextResponse.json({
+    id: brand.id,
+    customDomain,
+    customDomainVerifiedAt: customDomainVerifiedAt?.toISOString() ?? null,
+  });
 }
 
 async function deleteHandler(_req: NextRequest, { params }: RouteContext): Promise<Response> {

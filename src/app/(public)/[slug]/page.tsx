@@ -1,9 +1,11 @@
+import { headers } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 
+import { agentAlternates, agentLinksForSlug } from '@/lib/agent/links';
+import { getBrandOrigin, resolveBrandFromHeaderFn } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { renderMarkdown } from '@/lib/markdown';
-import { agentAlternates, agentLinksForSlug } from '@/lib/agent/links';
 
 import { AgentHint } from '../_components/agent-hint';
 import { BookingFlow } from './_components/booking-flow';
@@ -27,12 +29,6 @@ const RESERVED_SLUGS = new Set([
   'llms.txt',
 ]);
 
-function durationLabel(min: number): string {
-  if (min < 60) return `${min} min`;
-  if (min % 60 === 0) return `${min / 60} hr`;
-  return `${Math.floor(min / 60)} hr ${min % 60} min`;
-}
-
 /**
  * Public booking page for a single event type.
  *
@@ -41,6 +37,8 @@ function durationLabel(min: number): string {
  */
 export default async function EventTypePage({ params }: PageProps) {
   if (RESERVED_SLUGS.has(params.slug)) notFound();
+
+  const activeBrand = await resolveBrandFromHeaderFn(headers);
 
   const eventType = await db.eventType.findUnique({
     where: { slug: params.slug },
@@ -55,6 +53,8 @@ export default async function EventTypePage({ params }: PageProps) {
           accentColor: true,
           logoPath: true,
           faviconPath: true,
+          customDomain: true,
+          customDomainVerifiedAt: true,
         },
       },
     },
@@ -62,9 +62,12 @@ export default async function EventTypePage({ params }: PageProps) {
 
   // If no event type matches but the slug equals the owner's username,
   // redirect to /. Calendly-style profile URL convenience for a single-user app.
+  // Never do this on a custom brand domain — keep brand domains isolated.
   if (!eventType || eventType.archived) {
-    const userByUsername = await db.user.findUnique({ where: { username: params.slug } });
-    if (userByUsername) redirect('/');
+    if (!activeBrand) {
+      const userByUsername = await db.user.findUnique({ where: { username: params.slug } });
+      if (userByUsername) redirect('/');
+    }
     notFound();
   }
 
@@ -75,9 +78,21 @@ export default async function EventTypePage({ params }: PageProps) {
     notFound();
   }
 
+  // Host-aware brand isolation & canonical redirect:
+  // - On a custom brand domain, only serve event types attached to that brand.
+  // - On the primary domain, redirect visitors to the brand's verified custom domain.
+  if (activeBrand) {
+    if (eventType.brandId !== activeBrand.id) notFound();
+  } else {
+    const brandOrigin = getBrandOrigin(eventType.brand);
+    if (brandOrigin) {
+      redirect(`${brandOrigin}/${encodeURIComponent(eventType.slug)}`);
+    }
+  }
+
   // Sanitised by renderMarkdown via DOMPurify allowlist.
   const descriptionHtml = renderMarkdown(eventType.descriptionMd);
-  const agentLinks = await agentLinksForSlug(eventType.slug);
+  const agentLinks = await agentLinksForSlug(eventType.slug, eventType.brand);
 
   return (
     <>
@@ -120,20 +135,30 @@ export default async function EventTypePage({ params }: PageProps) {
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   if (RESERVED_SLUGS.has(params.slug)) return {};
+  const activeBrand = await resolveBrandFromHeaderFn(headers);
   const eventType = await db.eventType.findUnique({
     where: { slug: params.slug },
     select: {
       title: true,
       archived: true,
       inviteOnly: true,
-      brand: { select: { name: true, faviconPath: true } },
+      brandId: true,
+      brand: {
+        select: {
+          name: true,
+          faviconPath: true,
+          customDomain: true,
+          customDomainVerifiedAt: true,
+        },
+      },
     },
   });
   if (!eventType || eventType.archived || eventType.inviteOnly) return {};
+  if (activeBrand && eventType.brandId !== activeBrand.id) return {};
   const titleSuffix = eventType.brand?.name ? ` — ${eventType.brand.name}` : '';
   return {
     title: `${eventType.title}${titleSuffix}`,
     icons: eventType.brand?.faviconPath ? { icon: eventType.brand.faviconPath } : undefined,
-    alternates: agentAlternates(await agentLinksForSlug(params.slug)),
+    alternates: agentAlternates(await agentLinksForSlug(params.slug, eventType.brand)),
   };
 }

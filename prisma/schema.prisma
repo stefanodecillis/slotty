@@ -311,15 +311,21 @@ model EventType {
 // silently un-brands its event types (SetNull).
 // ─────────────────────────────────────────────────────────────
 model Brand {
-  id           String   @id @default(cuid())
-  userId       String   @map("user_id")
-  name         String
-  primaryColor String   @default("#4F6CFF") @map("primary_color")
-  accentColor  String   @default("#4F6CFF") @map("accent_color")
-  logoPath     String?  @map("logo_path")
-  faviconPath  String?  @map("favicon_path")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  id                     String    @id @default(cuid())
+  userId                 String    @map("user_id")
+  name                   String
+  primaryColor           String    @default("#4F6CFF") @map("primary_color")
+  accentColor            String    @default("#4F6CFF") @map("accent_color")
+  logoPath               String?   @map("logo_path")
+  faviconPath            String?   @map("favicon_path")
+  // Optional verified custom domain (normalized lowercase hostname, e.g.
+  // "book.felt.dev"). When set and verified, public links for event types
+  // attached to this brand use https://<customDomain> and requests arriving
+  // on that host are scoped exclusively to this brand.
+  customDomain           String?   @unique @map("custom_domain")
+  customDomainVerifiedAt DateTime? @map("custom_domain_verified_at")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
 
   user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   eventTypes EventType[]

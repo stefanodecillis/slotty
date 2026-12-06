@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
+import { resolveBrandByHost } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { getClientIp } from '@/lib/http/client-ip';
 import { consume } from '@/lib/ratelimit';
@@ -40,6 +41,7 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
     );
   }
 
+  const activeBrand = await resolveBrandByHost(req.headers);
   const { slug } = params;
 
   const eventType = await db.eventType.findUnique({
@@ -68,6 +70,7 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
       archived: true,
       hidden: true,
       inviteOnly: true,
+      brandId: true,
       passwordHash: true,
       questions: {
         orderBy: { position: 'asc' },
@@ -89,6 +92,9 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
   if (!eventType || eventType.archived || eventType.inviteOnly) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
+  if (activeBrand && eventType.brandId !== activeBrand.id) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
 
   // Decide whether this event type requires a password. The hash itself never
   // leaves the server.
@@ -96,9 +102,15 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
   const safeLocationValue =
     eventType.locationKind === 'custom_link' ? eventType.locationValue : null;
 
-  const { passwordHash: _passwordHash, inviteOnly: _inviteOnly, ...rest } = eventType;
+  const {
+    passwordHash: _passwordHash,
+    inviteOnly: _inviteOnly,
+    brandId: _brandId,
+    ...rest
+  } = eventType;
   void _passwordHash;
   void _inviteOnly;
+  void _brandId;
 
   return NextResponse.json({
     eventType: {

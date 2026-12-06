@@ -23,7 +23,7 @@ import { db } from '@/lib/db';
 import { resolveInviteByRawToken } from '@/lib/booking/invite';
 import { questionOptions } from '@/lib/booking/answers';
 import { computeSlots } from '@/lib/scheduling/compute';
-import { getPublicUrl } from '@/lib/site-url/store';
+import { getPublicUrlForBrand } from '@/lib/brand/domain';
 import { getFinalizedPollMeeting, pollWindow } from '@/lib/group-poll/service';
 import { MAX_POLL_PARTICIPANTS, MAX_POLL_RANGES } from '@/lib/group-poll/validator';
 
@@ -139,6 +139,8 @@ export interface DescribeOptions {
   /** Start of the slot page (defaults to now). */
   from?: Date;
   now?: Date;
+  /** When accessed on a verified custom brand domain, restrict to that brand. */
+  expectedBrandId?: string;
 }
 
 const NOTICE =
@@ -535,11 +537,16 @@ export async function describeEventTypeLink(
   const now = opts.now ?? new Date();
   const eventType = await db.eventType.findUnique({
     where: { slug },
-    include: { questions: { orderBy: { position: 'asc' } }, user: true },
+    include: {
+      questions: { orderBy: { position: 'asc' } },
+      user: true,
+      brand: { select: { customDomain: true, customDomainVerifiedAt: true } },
+    },
   });
   if (!eventType || eventType.archived || eventType.inviteOnly) return null;
+  if (opts.expectedBrandId && eventType.brandId !== opts.expectedBrandId) return null;
 
-  const base = await getPublicUrl();
+  const base = await getPublicUrlForBrand(eventType.brand);
   const enc = encodeURIComponent(eventType.slug);
   const descriptorUrl = `${base}/api/agent/links/${enc}`;
   const requiresPassword = Boolean(eventType.passwordHash);
@@ -612,14 +619,23 @@ export async function describeInviteLink(
   const resolved = await resolveInviteByRawToken(token);
   if (!resolved.eventType || resolved.eventType.archived) return null;
   const eventType = resolved.eventType;
-  const owner = await db.user.findUnique({ where: { id: eventType.userId } });
+  if (opts.expectedBrandId && eventType.brandId !== opts.expectedBrandId) return null;
+  const [owner, brand] = await Promise.all([
+    db.user.findUnique({ where: { id: eventType.userId } }),
+    eventType.brandId
+      ? db.brand.findUnique({
+          where: { id: eventType.brandId },
+          select: { customDomain: true, customDomainVerifiedAt: true },
+        })
+      : Promise.resolve(null),
+  ]);
   if (!owner) return null;
   const poll = await db.groupPoll.findUnique({
     where: { eventTypeId: eventType.id },
     include: { _count: { select: { participants: true } } },
   });
 
-  const base = await getPublicUrl();
+  const base = await getPublicUrlForBrand(brand);
   const enc = encodeURIComponent(token);
   const descriptorUrl = `${base}/api/agent/invites/${enc}`;
   const humanUrl = `${base}/i/${enc}`;

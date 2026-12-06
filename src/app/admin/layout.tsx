@@ -1,6 +1,6 @@
 import { headers } from 'next/headers';
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 
 import { AdminBottomNav } from '@/components/admin/bottom-nav';
 import { AdminPageTitle } from '@/components/admin/page-title';
@@ -10,14 +10,19 @@ import { TimezoneAutodetect } from '@/components/admin/timezone-autodetect';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { getCurrentSession } from '@/lib/auth/session';
+import { resolveBrandByHost } from '@/lib/brand/domain';
 
 export const dynamic = 'force-dynamic';
 
 const PUBLIC_ADMIN_PATHS = new Set<string>(['/admin/login']);
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
-  const { user } = await getCurrentSession();
   const headersList = headers();
+  // Defense-in-depth: never expose the admin console on a public brand domain.
+  if (await resolveBrandByHost(headersList)) {
+    notFound();
+  }
+  const { user } = await getCurrentSession();
   const pathname = headersList.get('x-pathname') ?? '';
 
   if (!user) {

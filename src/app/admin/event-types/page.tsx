@@ -1,6 +1,7 @@
 import { requireUserOrRedirect } from '@/lib/auth/session';
 import { db } from '@/lib/db';
 import { getPublicUrl } from '@/lib/site-url/store';
+import { getBrandOrigin } from '@/lib/brand/domain';
 import {
   participantGoogleAvailability,
   participantRedirectUri,
@@ -29,7 +30,10 @@ export default async function EventTypesPage() {
     db.eventType.findMany({
       where: { userId: user.id, isOneTime: false },
       orderBy: [{ archived: 'asc' }, { position: 'asc' }, { createdAt: 'asc' }],
-      include: { destinationCalendar: { select: { name: true } } },
+      include: {
+        destinationCalendar: { select: { name: true } },
+        brand: { select: { name: true, customDomain: true, customDomainVerifiedAt: true } },
+      },
     }),
     db.connectedAccount.findMany({
       where: { status: 'active' },
@@ -95,33 +99,28 @@ export default async function EventTypesPage() {
     },
   };
 
-  const active: EventTypeRow[] = all
-    .filter((e) => !e.archived)
-    .map((e) => ({
-      id: e.id,
-      title: e.title,
-      slug: e.slug,
-      durationMinutes: e.durationMinutes,
-      color: e.color,
-      hidden: e.hidden,
-      archived: e.archived,
-      destinationCalendar: e.destinationCalendar,
-    }));
-
-  const archived: EventTypeRow[] = all
-    .filter((e) => e.archived)
-    .map((e) => ({
-      id: e.id,
-      title: e.title,
-      slug: e.slug,
-      durationMinutes: e.durationMinutes,
-      color: e.color,
-      hidden: e.hidden,
-      archived: e.archived,
-      destinationCalendar: e.destinationCalendar,
-    }));
-
   const siteUrl = await getPublicUrl();
+
+  // Event types on a brand with a verified custom domain are shared from that
+  // domain; everything else uses the primary public URL.
+  const toRow = (e: (typeof all)[number]): EventTypeRow => {
+    const brandOrigin = getBrandOrigin(e.brand);
+    return {
+      id: e.id,
+      title: e.title,
+      slug: e.slug,
+      durationMinutes: e.durationMinutes,
+      color: e.color,
+      hidden: e.hidden,
+      archived: e.archived,
+      destinationCalendar: e.destinationCalendar,
+      publicUrl: `${brandOrigin ?? siteUrl}/${e.slug}`,
+      customDomain: brandOrigin ? (e.brand?.customDomain ?? null) : null,
+    };
+  };
+
+  const active: EventTypeRow[] = all.filter((e) => !e.archived).map(toRow);
+  const archived: EventTypeRow[] = all.filter((e) => e.archived).map(toRow);
 
   return (
     <div className="mx-auto flex max-w-4xl flex-col gap-12">

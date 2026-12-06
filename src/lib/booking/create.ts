@@ -35,7 +35,7 @@ import { computeSlots } from '@/lib/scheduling/compute';
 import { invalidate as invalidateSlotCache } from '@/lib/scheduling/cache';
 import { insertEvent, extractMeetingUrl } from '@/lib/google/calendar';
 import { emit } from '@/lib/webhooks/emit';
-import { getPublicUrl } from '@/lib/site-url/store';
+import { type BrandDomainFields, getPublicUrlForBrand } from '@/lib/brand/domain';
 import { resolveInviteByRawToken, claimInviteAtomically } from './invite';
 import { parseHiddenGuests } from '@/lib/eventtype/service';
 import { checkAnswers, type AnswerProblem } from './answers';
@@ -69,6 +69,11 @@ export interface CreateBookingInput {
    */
   viaGroupPoll?: boolean;
   /**
+   * When a booking request arrives on a custom brand domain, restrict it to
+   * event types belonging to that brand so cross-brand slugs/invites 404.
+   */
+  expectedBrandId?: string;
+  /**
    * Runs inside the booking transaction, after the row is inserted and the
    * invite claimed. Throwing rolls the booking back. Server-side callers only
    * (group polls close the poll in the same commit as the booking).
@@ -84,6 +89,8 @@ export interface CreatedBooking {
   idempotentReplay: boolean;
   /** True if Google insert failed and the booking is awaiting retry. */
   needsSync: boolean;
+  /** Brand domain info (if attached), so callers build brand-scoped manage URLs. */
+  brand?: BrandDomainFields | null;
 }
 
 export class BookingError extends Error {
@@ -116,8 +123,12 @@ export type BookingErrorCode =
 
 const RECHECK_WINDOW_DAYS = 2;
 
-async function makeManageUrl(bookingId: string, rescheduleToken: string): Promise<string> {
-  const base = await getPublicUrl();
+async function makeManageUrl(
+  bookingId: string,
+  rescheduleToken: string,
+  brand?: BrandDomainFields | null,
+): Promise<string> {
+  const base = await getPublicUrlForBrand(brand);
   return `${base}/b/${bookingId}?t=${rescheduleToken}`;
 }
 
@@ -305,7 +316,16 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
       // The booking that consumed the invite may be this very request, retried
       // after a lost response — replay it instead of reporting the link gone.
       if (!(await blockedAsPoll())) {
-        const replay = await findIdempotentReplay(eventTypeId, input);
+        if (input.expectedBrandId && resolved.eventType.brandId !== input.expectedBrandId) {
+          throw new BookingError('Event type not found', 'EVENT_TYPE_NOT_FOUND', 404);
+        }
+        const inviteBrand = resolved.eventType.brandId
+          ? await db.brand.findUnique({
+              where: { id: resolved.eventType.brandId },
+              select: { customDomain: true, customDomainVerifiedAt: true },
+            })
+          : null;
+        const replay = await findIdempotentReplay(eventTypeId, input, inviteBrand);
         if (replay) return replay;
       }
       throw new BookingError('This invite link is no longer available.', 'INVITE_UNAVAILABLE', 410);
@@ -347,6 +367,16 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
   if (!eventType || eventType.archived) {
     throw new BookingError('Event type not found', 'EVENT_TYPE_NOT_FOUND', 404);
   }
+  if (input.expectedBrandId && eventType.brandId !== input.expectedBrandId) {
+    throw new BookingError('Event type not found', 'EVENT_TYPE_NOT_FOUND', 404);
+  }
+
+  const brand = eventType.brandId
+    ? await db.brand.findUnique({
+        where: { id: eventType.brandId },
+        select: { customDomain: true, customDomainVerifiedAt: true },
+      })
+    : null;
 
   // Owner — needed both for slot computation and to set organizer on Google.
   const owner = await db.user.findUnique({ where: { id: eventType.userId } });
@@ -372,7 +402,7 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
   }
 
   // Idempotency: if (eventTypeId, clientRequestId) already exists, return it.
-  const replay = await findIdempotentReplay(eventType.id, input);
+  const replay = await findIdempotentReplay(eventType.id, input, brand);
   if (replay) return replay;
 
   // Group-poll finalization books on behalf of everyone and has no answers.
@@ -471,7 +501,7 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
     // Either way the booking exists: hand it back instead of an error that
     // would send the client off to book another time.
     if (input.clientRequestId) {
-      const raced = await findIdempotentReplay(eventType.id, input);
+      const raced = await findIdempotentReplay(eventType.id, input, brand);
       if (raced) return raced;
     }
     throw err;
@@ -489,7 +519,7 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
     (await db.connectedAccount.findUnique({ where: { id: eventType.destinationAccountId } }))
       ?.googleUserEmail ?? owner.email;
 
-  const manageUrl = await makeManageUrl(booking.id, rescheduleTok.token);
+  const manageUrl = await makeManageUrl(booking.id, rescheduleTok.token, brand);
   const googlePayload = buildGoogleEventPayload({
     eventType,
     ownerEmail: ownerEmailForOrganizer,
@@ -602,6 +632,7 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
     rawRescheduleToken: rescheduleTok.token,
     idempotentReplay: false,
     needsSync,
+    brand,
   };
 }
 
@@ -613,6 +644,7 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
 async function findIdempotentReplay(
   eventTypeId: string,
   input: Pick<CreateBookingInput, 'clientRequestId' | 'startAtIso' | 'bookerEmail'>,
+  brand?: BrandDomainFields | null,
 ): Promise<CreatedBooking | null> {
   const { clientRequestId } = input;
   if (!clientRequestId) return null;
@@ -640,6 +672,7 @@ async function findIdempotentReplay(
     rawRescheduleToken: '',
     idempotentReplay: true,
     needsSync: existing.needsSync,
+    brand,
   };
 }
 

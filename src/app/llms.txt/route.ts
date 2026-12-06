@@ -4,12 +4,15 @@
  * Generic on purpose: it explains the link types and where each one's
  * machine-readable description lives, and lists nothing private.
  */
+import type { NextRequest } from 'next/server';
+
+import { getRequestPublicBase } from '@/lib/brand/domain';
 import { getPublicUrl } from '@/lib/site-url/store';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(): Promise<Response> {
-  const base = await getPublicUrl();
+export async function GET(req?: NextRequest): Promise<Response> {
+  const base = req ? await getRequestPublicBase(req.headers) : await getPublicUrl();
   const body = `# Slotty
 
 > A self-hosted scheduling page. People share links to book a meeting with its owner or to find a time with a group. AI assistants can use the same links on their user's behalf.
@@ -41,6 +44,7 @@ If you can't send POST requests (for example you are a chat assistant with a rea
     headers: {
       'Content-Type': 'text/markdown; charset=utf-8',
       'Cache-Control': 'public, max-age=300',
+      Vary: 'Host, X-Forwarded-Host',
     },
   });
 }

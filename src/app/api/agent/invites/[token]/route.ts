@@ -10,6 +10,7 @@ import type { NextRequest } from 'next/server';
 
 import { describeInviteLink } from '@/lib/agent/descriptor';
 import { serveDescriptor } from '@/lib/agent/http';
+import { resolveBrandByHost } from '@/lib/brand/domain';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,5 +22,8 @@ interface RouteParams {
 const RATE_LIMIT = { scope: 'public-invite-slots', capacity: 60, windowMs: 60_000 };
 
 export async function GET(req: NextRequest, { params }: RouteParams): Promise<Response> {
-  return serveDescriptor(req, RATE_LIMIT, (opts) => describeInviteLink(params.token, opts));
+  const activeBrand = await resolveBrandByHost(req.headers);
+  return serveDescriptor(req, RATE_LIMIT, (opts) =>
+    describeInviteLink(params.token, { ...opts, expectedBrandId: activeBrand?.id }),
+  );
 }

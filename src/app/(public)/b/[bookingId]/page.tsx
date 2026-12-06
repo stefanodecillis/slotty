@@ -1,8 +1,13 @@
+import type { CSSProperties } from 'react';
+import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { DateTime } from 'luxon';
 import { Calendar, CalendarOff, CheckCircle2, RefreshCw, StickyNote, User, Video } from 'lucide-react';
 
+import { hexToHsl, readableForegroundHsl } from '@/lib/brand/css';
+import { getBrandOrigin, resolveBrandFromHeaderFn } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { verifyBookingToken } from '@/lib/booking/tokens';
 
@@ -78,6 +83,7 @@ function formatRange(
  * Without a token, renders a read-only summary.
  */
 export default async function BookingPage({ params, searchParams }: PageProps) {
+  const activeBrand = await resolveBrandFromHeaderFn(headers);
   const booking = await db.booking.findUnique({
     where: { id: params.bookingId },
     include: {
@@ -85,6 +91,19 @@ export default async function BookingPage({ params, searchParams }: PageProps) {
         select: {
           title: true,
           slug: true,
+          brandId: true,
+          brand: {
+            select: {
+              id: true,
+              name: true,
+              primaryColor: true,
+              accentColor: true,
+              logoPath: true,
+              faviconPath: true,
+              customDomain: true,
+              customDomainVerifiedAt: true,
+            },
+          },
           questions: {
             orderBy: { position: 'asc' },
             select: { id: true, label: true },
@@ -97,6 +116,17 @@ export default async function BookingPage({ params, searchParams }: PageProps) {
   if (!booking) notFound();
 
   const providedToken = (searchParams.t ?? '').trim();
+
+  if (activeBrand) {
+    if (booking.eventType.brandId !== activeBrand.id) notFound();
+  } else {
+    const brandOrigin = getBrandOrigin(booking.eventType.brand);
+    if (brandOrigin) {
+      const qs = providedToken ? `?t=${encodeURIComponent(providedToken)}` : '';
+      redirect(`${brandOrigin}/b/${encodeURIComponent(booking.id)}${qs}`);
+    }
+  }
+
   const tokenKind = providedToken ? verifyBookingToken(booking, providedToken) : null;
   const canManage = tokenKind !== null;
 
@@ -126,9 +156,35 @@ export default async function BookingPage({ params, searchParams }: PageProps) {
 
   const range = formatRange(vm.startAt, vm.endAt, vm.bookerTimezone);
   const isCancelled = vm.status === 'cancelled';
+  const brand = booking.eventType.brand;
+  const brandVars = brand
+    ? ({
+        '--primary': hexToHsl(brand.primaryColor),
+        '--ring': hexToHsl(brand.primaryColor),
+        '--primary-foreground': readableForegroundHsl(brand.primaryColor),
+      } as CSSProperties)
+    : undefined;
 
   return (
-    <div className="mx-auto flex max-w-[480px] flex-col gap-6 px-4 py-12 sm:py-16">
+    <div
+      className="mx-auto flex max-w-[480px] flex-col gap-6 px-4 py-12 sm:py-16"
+      style={brandVars}
+    >
+      {/* Brand header (if branded) */}
+      {brand ? (
+        <div className="flex items-center justify-center gap-2.5">
+          {brand.logoPath ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={brand.logoPath}
+              alt={`${brand.name} logo`}
+              className="h-8 w-8 rounded-full border border-border object-cover"
+            />
+          ) : null}
+          <span className="text-sm font-medium text-muted-foreground">{brand.name}</span>
+        </div>
+      ) : null}
+
       {/* Status icon + headline */}
       <div className="flex flex-col items-center gap-4 text-center">
         <div
@@ -261,4 +317,29 @@ export default async function BookingPage({ params, searchParams }: PageProps) {
       )}
     </div>
   );
+}
+
+export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+  const activeBrand = await resolveBrandFromHeaderFn(headers);
+  const booking = await db.booking.findUnique({
+    where: { id: params.bookingId },
+    select: {
+      eventType: {
+        select: {
+          title: true,
+          brandId: true,
+          brand: { select: { name: true, faviconPath: true } },
+        },
+      },
+    },
+  });
+  if (!booking) return {};
+  if (activeBrand && booking.eventType.brandId !== activeBrand.id) return {};
+  const titleSuffix = booking.eventType.brand?.name ? ` — ${booking.eventType.brand.name}` : '';
+  return {
+    title: `${booking.eventType.title}${titleSuffix}`,
+    icons: booking.eventType.brand?.faviconPath
+      ? { icon: booking.eventType.brand.faviconPath }
+      : undefined,
+  };
 }
