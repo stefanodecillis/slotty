@@ -1,5 +1,9 @@
 import { http } from './http';
-import type { BrandListItem, BrandUpsertInput } from '@/lib/brand/types';
+import type {
+  BrandListItem,
+  BrandUpsertInput,
+  DomainVerificationResult,
+} from '@/lib/brand/types';
 
 export const brandKeys = {
   all: ['brands'] as const,
@@ -14,7 +18,20 @@ export interface BrandDetail {
   accentColor: string;
   logoPath: string | null;
   faviconPath: string | null;
+  customDomain: string | null;
+  customDomainVerifiedAt: string | null;
   attachedEventTypes: number;
+}
+
+export interface BrandUpdateResult {
+  id: string;
+  customDomain: string | null;
+  customDomainVerifiedAt: string | null;
+}
+
+export interface BrandDomainVerifyResponse {
+  result: DomainVerificationResult;
+  customDomainVerifiedAt: string | null;
 }
 
 export function listBrands(): Promise<BrandListItem[]> {
@@ -32,10 +49,23 @@ export function createBrand(payload: BrandUpsertInput): Promise<{ id: string }> 
   });
 }
 
-export function updateBrand(id: string, payload: BrandUpsertInput): Promise<{ id: string }> {
-  return http<{ id: string }>(`/api/admin/brands/${id}`, {
+/**
+ * Partial update: omitted fields are left untouched server-side. Send
+ * `customDomain: null` (or `''`) to remove the custom domain.
+ */
+export function updateBrand(
+  id: string,
+  payload: Partial<BrandUpsertInput>,
+): Promise<BrandUpdateResult> {
+  return http<BrandUpdateResult>(`/api/admin/brands/${id}`, {
     method: 'PUT',
     body: JSON.stringify(payload),
+  });
+}
+
+export function verifyBrandDomain(id: string): Promise<BrandDomainVerifyResponse> {
+  return http<BrandDomainVerifyResponse>(`/api/admin/brands/${id}/domain/verify`, {
+    method: 'POST',
   });
 }
 

@@ -30,6 +30,7 @@ import { db } from '@/lib/db';
 import { decrypt, encrypt, generateToken } from '@/lib/crypto';
 import { DefaultCalendarError, resolveDefaultCalendarId } from '@/lib/google/default-calendar';
 import { invalidate as invalidateSlotCache } from '@/lib/scheduling/cache';
+import { getBrandOrigin, getPublicUrlForBrand } from '@/lib/brand/domain';
 import { getPublicUrl } from '@/lib/site-url/store';
 import { logger } from '@/lib/logger';
 import { MAX_POLL_PARTICIPANTS, type GroupPollSettings } from '@/lib/group-poll/validator';
@@ -196,10 +197,20 @@ async function resolveDestination(accountId: string): Promise<string> {
   }
 }
 
-async function validateBrand(userId: string, brandId: string | null | undefined): Promise<void> {
-  if (!brandId) return;
-  const brand = await db.brand.findUnique({ where: { id: brandId }, select: { userId: true } });
+const BRAND_DOMAIN_SELECT = { customDomain: true, customDomainVerifiedAt: true } as const;
+
+/** Throws unless the brand belongs to the user; returns its domain fields for link building. */
+async function validateBrand(
+  userId: string,
+  brandId: string | null | undefined,
+): Promise<{ customDomain: string | null; customDomainVerifiedAt: Date | null } | null> {
+  if (!brandId) return null;
+  const brand = await db.brand.findUnique({
+    where: { id: brandId },
+    select: { userId: true, ...BRAND_DOMAIN_SELECT },
+  });
   if (!brand || brand.userId !== userId) throw new OneTimeLinkError('Brand not found', 400);
+  return brand;
 }
 
 /** Validate a "reuse an existing schedule" choice; returns the schedule id to store. */
@@ -345,7 +356,7 @@ export async function createOneTimeLink(
   input: OneTimeLinkInput,
 ): Promise<{ eventTypeId: string; inviteId: string; url: string; expiresAt: string | null }> {
   const destinationCalendarId = await resolveDestination(input.destinationAccountId);
-  await validateBrand(userId, input.brandId);
+  const brand = await validateBrand(userId, input.brandId);
   const sharedScheduleId =
     input.availability.kind === 'schedule'
       ? await resolveSharedSchedule(userId, input.availability.scheduleId)
@@ -389,7 +400,7 @@ export async function createOneTimeLink(
     return { eventType: et, invite: inv };
   });
 
-  const base = await getPublicUrl();
+  const base = await getPublicUrlForBrand(brand);
   return {
     eventTypeId: eventType.id,
     inviteId: invite.id,
@@ -419,6 +430,7 @@ async function loadOwned(userId: string, eventTypeId: string, now: Date) {
         },
       },
       groupPoll: { include: { _count: { select: { participants: true } } } },
+      brand: { select: BRAND_DOMAIN_SELECT },
     },
   });
   if (!eventType) throw new OneTimeLinkError('Invitation not found', 404);
@@ -454,7 +466,7 @@ export async function getOneTimeLink(
       }
     : { kind: 'schedule', scheduleId: et.schedule?.isDefault ? null : (et.scheduleId ?? null) };
 
-  const base = await getPublicUrl();
+  const base = await getPublicUrlForBrand(et.brand);
   return {
     eventTypeId: et.id,
     status: booked ? 'booked' : 'pending',
@@ -531,10 +543,11 @@ export async function listOneTimeLinks(
       groupPoll: {
         select: { id: true, expectedJson: true, readyAt: true, _count: { select: { participants: true } } },
       },
+      brand: { select: BRAND_DOMAIN_SELECT },
     },
   });
 
-  const base = await getPublicUrl();
+  const primaryBase = await getPublicUrl();
   const items: OneTimeLinkListItem[] = [];
   for (const row of rows) {
     const invite = row.invites[0];
@@ -542,6 +555,7 @@ export async function listOneTimeLinks(
     const booking = row.bookings[0] ?? null;
     const pending = !booking && isInviteUsable(invite, now);
     if (!booking && !pending) continue;
+    const base = getBrandOrigin(row.brand) ?? primaryBase;
 
     items.push({
       eventTypeId: row.id,

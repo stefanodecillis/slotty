@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Plus, Palette } from 'lucide-react';
+import { CheckCircle2, Globe, Plus, Palette } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { requireUserOrRedirect } from '@/lib/auth/session';
@@ -113,6 +113,28 @@ export default async function BrandsPage() {
                         ? 'Not attached to any event type'
                         : `Attached to ${b._count.eventTypes} event type${b._count.eventTypes === 1 ? '' : 's'}`}
                     </p>
+                    {b.customDomain ? (
+                      <div className="mt-1.5 flex min-w-0 items-center gap-1.5 text-xs">
+                        <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate font-mono text-foreground">{b.customDomain}</span>
+                        {b.customDomainVerifiedAt ? (
+                          <span
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400"
+                            title="Custom domain verified"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            Verified
+                          </span>
+                        ) : (
+                          <span
+                            className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400"
+                            title="Not verified yet — links still use the primary domain"
+                          >
+                            Unverified
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
                   </div>
                 </Link>
               </li>

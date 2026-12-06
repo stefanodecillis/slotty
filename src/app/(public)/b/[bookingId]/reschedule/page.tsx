@@ -1,7 +1,12 @@
+import type { CSSProperties } from 'react';
+import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
 import { DateTime } from 'luxon';
 import { RotateCcw } from 'lucide-react';
 
+import { hexToHsl, readableForegroundHsl } from '@/lib/brand/css';
+import { getBrandRedirectOrigin, resolveBrandFromHeaderFn } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { verifyBookingToken } from '@/lib/booking/tokens';
 
@@ -18,6 +23,7 @@ interface PageProps {
  * Reschedule page. Token-gated; without a valid reschedule token we 404.
  */
 export default async function ReschedulePage({ params, searchParams }: PageProps) {
+  const activeBrand = await resolveBrandFromHeaderFn(headers);
   const booking = await db.booking.findUnique({
     where: { id: params.bookingId },
     include: {
@@ -26,6 +32,17 @@ export default async function ReschedulePage({ params, searchParams }: PageProps
           slug: true,
           title: true,
           durationMinutes: true,
+          brandId: true,
+          brand: {
+            select: {
+              id: true,
+              name: true,
+              primaryColor: true,
+              faviconPath: true,
+              customDomain: true,
+              customDomainVerifiedAt: true,
+            },
+          },
           user: { select: { weekStart: true } },
         },
       },
@@ -34,6 +51,17 @@ export default async function ReschedulePage({ params, searchParams }: PageProps
   if (!booking) notFound();
 
   const token = (searchParams.t ?? '').trim();
+
+  if (activeBrand) {
+    if (booking.eventType.brandId !== activeBrand.id) notFound();
+  } else {
+    const brandOrigin = await getBrandRedirectOrigin(booking.eventType.brand, headers);
+    if (brandOrigin) {
+      const qs = token ? `?t=${encodeURIComponent(token)}` : '';
+      redirect(`${brandOrigin}/b/${encodeURIComponent(booking.id)}/reschedule${qs}`);
+    }
+  }
+
   const kind = token ? verifyBookingToken(booking, token) : null;
   if (kind !== 'reschedule') notFound();
 
@@ -46,8 +74,20 @@ export default async function ReschedulePage({ params, searchParams }: PageProps
   const originalEnd = DateTime.fromJSDate(booking.endAt, { zone: 'utc' }).setZone(tz);
   const originalLabel = `${originalStart.toLocaleString({ weekday: 'long', month: 'long', day: 'numeric' })} · ${originalStart.toFormat('HH:mm')}–${originalEnd.toFormat('HH:mm')} ${tz.replace(/_/g, ' ')}`;
 
+  const brand = booking.eventType.brand;
+  const brandVars = brand
+    ? ({
+        '--primary': hexToHsl(brand.primaryColor),
+        '--ring': hexToHsl(brand.primaryColor),
+        '--primary-foreground': readableForegroundHsl(brand.primaryColor),
+      } as CSSProperties)
+    : undefined;
+
   return (
-    <div className="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-8 sm:py-12">
+    <div
+      className="mx-auto flex max-w-2xl flex-col gap-6 px-4 py-8 sm:py-12"
+      style={brandVars}
+    >
       {/* Top banner */}
       <div className="flex items-start gap-3 rounded-lg border border-border bg-muted px-4 py-3">
         <RotateCcw className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" aria-hidden />
@@ -79,4 +119,29 @@ export default async function ReschedulePage({ params, searchParams }: PageProps
       />
     </div>
   );
+}
+
+export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+  const activeBrand = await resolveBrandFromHeaderFn(headers);
+  const booking = await db.booking.findUnique({
+    where: { id: params.bookingId },
+    select: {
+      eventType: {
+        select: {
+          title: true,
+          brandId: true,
+          brand: { select: { name: true, faviconPath: true } },
+        },
+      },
+    },
+  });
+  if (!booking) return {};
+  if (activeBrand && booking.eventType.brandId !== activeBrand.id) return {};
+  const titleSuffix = booking.eventType.brand?.name ? ` — ${booking.eventType.brand.name}` : '';
+  return {
+    title: `Reschedule ${booking.eventType.title}${titleSuffix}`,
+    icons: booking.eventType.brand?.faviconPath
+      ? { icon: booking.eventType.brand.faviconPath }
+      : undefined,
+  };
 }

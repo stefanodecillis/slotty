@@ -1,3 +1,4 @@
+import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 
 import { Button } from '@/components/ui/button';
@@ -6,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { db } from '@/lib/db';
 import { BRAND } from '@/lib/brand';
+import { resolveBrandFromHeaderFn } from '@/lib/brand/domain';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,6 +16,9 @@ interface PageProps {
 }
 
 export default async function SetupPage({ searchParams }: PageProps) {
+  if (await resolveBrandFromHeaderFn(headers)) {
+    notFound();
+  }
   const userCount = await db.user.count();
   if (userCount >= 1) {
     notFound();

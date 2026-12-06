@@ -52,7 +52,7 @@ const nextConfig = {
       // `fs`, `crypto`, etc. or as `node:fs`, `node:crypto`, etc.
       const NODE_BUILTINS = new Set([
         'assert', 'async_hooks', 'buffer', 'child_process', 'cluster',
-        'console', 'constants', 'crypto', 'dgram', 'dns', 'domain',
+        'console', 'constants', 'crypto', 'dgram', 'dns', 'dns/promises', 'domain',
         'events', 'fs', 'fs/promises', 'http', 'http2', 'https',
         'inspector', 'module', 'net', 'os', 'path', 'path/posix',
         'path/win32', 'perf_hooks', 'process', 'punycode', 'querystring',
@@ -99,6 +99,7 @@ const nextConfig = {
         http2: false,
         tls: false,
         os: false,
+        dns: false,
       };
     }
     return config;

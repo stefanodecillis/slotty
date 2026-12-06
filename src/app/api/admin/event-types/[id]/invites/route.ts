@@ -16,7 +16,7 @@ import { csrf } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
 import { db } from '@/lib/db';
 import { generateToken } from '@/lib/crypto';
-import { getPublicUrl } from '@/lib/site-url/store';
+import { getPublicUrlForBrand } from '@/lib/brand/domain';
 
 export const dynamic = 'force-dynamic';
 
@@ -125,7 +125,11 @@ async function postHandler(req: NextRequest, { params }: RouteContext): Promise<
 
   const eventType = await db.eventType.findUnique({
     where: { id: params.id },
-    select: { id: true, userId: true },
+    select: {
+      id: true,
+      userId: true,
+      brand: { select: { customDomain: true, customDomainVerifiedAt: true } },
+    },
   });
   if (!eventType || eventType.userId !== user.id) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
@@ -157,7 +161,7 @@ async function postHandler(req: NextRequest, { params }: RouteContext): Promise<
     },
   });
 
-  const base = await getPublicUrl();
+  const base = await getPublicUrlForBrand(eventType.brand);
   return NextResponse.json(
     {
       id: invite.id,

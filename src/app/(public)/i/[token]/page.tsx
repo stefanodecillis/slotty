@@ -1,7 +1,9 @@
-import { notFound } from 'next/navigation';
+import { headers } from 'next/headers';
+import { notFound, redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 import { Calendar, LinkIcon } from 'lucide-react';
 
+import { getBrandRedirectOrigin, resolveBrandFromHeaderFn } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { renderMarkdown } from '@/lib/markdown';
 import { resolveInviteByRawToken } from '@/lib/booking/invite';
@@ -17,6 +19,23 @@ export const dynamic = 'force-dynamic';
 
 interface PageProps {
   params: { token: string };
+  searchParams?: Record<string, string | string[] | undefined>;
+}
+
+function serializeSearchParams(
+  searchParams: Record<string, string | string[] | undefined> | undefined,
+): string {
+  if (!searchParams) return '';
+  const qs = new URLSearchParams();
+  for (const [key, value] of Object.entries(searchParams)) {
+    if (typeof value === 'string') {
+      qs.append(key, value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) qs.append(key, item);
+    }
+  }
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : '';
 }
 
 /**
@@ -35,12 +54,39 @@ interface PageProps {
  * Group invitations (availability polls) render the poll instead, and once
  * the owner has booked the common time, a "time confirmed" panel.
  */
-export default async function InvitePage({ params }: PageProps) {
+export default async function InvitePage({ params, searchParams }: PageProps) {
+  const activeBrand = await resolveBrandFromHeaderFn(headers);
   const resolved = await resolveInviteByRawToken(params.token);
 
   if (!resolved.eventType || resolved.eventType.archived) {
     return <UnavailablePanel reason="not_found" />;
   }
+  if (activeBrand && resolved.eventType.brandId !== activeBrand.id) {
+    return <UnavailablePanel reason="not_found" />;
+  }
+
+  const brand = resolved.eventType.brandId
+    ? await db.brand.findUnique({
+        where: { id: resolved.eventType.brandId },
+        select: {
+          name: true,
+          primaryColor: true,
+          accentColor: true,
+          logoPath: true,
+          customDomain: true,
+          customDomainVerifiedAt: true,
+        },
+      })
+    : null;
+
+  if (!activeBrand) {
+    const brandOrigin = await getBrandRedirectOrigin(brand, headers);
+    if (brandOrigin) {
+      const qs = serializeSearchParams(searchParams);
+      redirect(`${brandOrigin}/i/${encodeURIComponent(params.token)}${qs}`);
+    }
+  }
+
   const poll = await getPollStateForEventType(resolved.eventType.id);
   if (poll && resolved.status === 'used') {
     const meeting = await getFinalizedPollMeeting(resolved.eventType.id);
@@ -60,27 +106,14 @@ export default async function InvitePage({ params }: PageProps) {
 
   const eventType = resolved.eventType;
 
-  const [owner, brand] = await Promise.all([
-    db.user.findUnique({
-      where: { id: eventType.userId },
-      select: { displayName: true, avatarPath: true, timezone: true, weekStart: true },
-    }),
-    eventType.brandId
-      ? db.brand.findUnique({
-          where: { id: eventType.brandId },
-          select: {
-            name: true,
-            primaryColor: true,
-            accentColor: true,
-            logoPath: true,
-          },
-        })
-      : Promise.resolve(null),
-  ]);
+  const owner = await db.user.findUnique({
+    where: { id: eventType.userId },
+    select: { displayName: true, avatarPath: true, timezone: true, weekStart: true },
+  });
   if (!owner) notFound();
 
   const descriptionHtml = renderMarkdown(eventType.descriptionMd);
-  const agentHint = <AgentHint href={(await agentLinksForInvite(params.token)).markdown} />;
+  const agentHint = <AgentHint href={(await agentLinksForInvite(params.token, brand)).markdown} />;
 
   if (poll) {
     return (
@@ -134,20 +167,27 @@ export default async function InvitePage({ params }: PageProps) {
 }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+  const activeBrand = await resolveBrandFromHeaderFn(headers);
   const resolved = await resolveInviteByRawToken(params.token);
   const eventType = resolved.eventType;
   if (!eventType || eventType.archived) return {};
+  if (activeBrand && eventType.brandId !== activeBrand.id) return {};
   const brand = eventType.brandId
     ? await db.brand.findUnique({
         where: { id: eventType.brandId },
-        select: { name: true, faviconPath: true },
+        select: {
+          name: true,
+          faviconPath: true,
+          customDomain: true,
+          customDomainVerifiedAt: true,
+        },
       })
     : null;
   const titleSuffix = brand?.name ? ` — ${brand.name}` : '';
   return {
     title: `${eventType.title}${titleSuffix}`,
     icons: brand?.faviconPath ? { icon: brand.faviconPath } : undefined,
-    alternates: agentAlternates(await agentLinksForInvite(params.token)),
+    alternates: agentAlternates(await agentLinksForInvite(params.token, brand)),
   };
 }
 

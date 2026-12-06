@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
+import { resolveBrandByHost } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { getClientIp } from '@/lib/http/client-ip';
 import { consume } from '@/lib/ratelimit';
@@ -43,8 +44,31 @@ export async function GET(req: NextRequest): Promise<Response> {
     );
   }
 
+  const activeBrand = await resolveBrandByHost(req.headers);
+
   const types = await db.eventType.findMany({
-    where: { archived: false, hidden: false, isOneTime: false, inviteOnly: false },
+    where: activeBrand
+      ? {
+          brandId: activeBrand.id,
+          archived: false,
+          hidden: false,
+          isOneTime: false,
+          inviteOnly: false,
+        }
+      : {
+          archived: false,
+          hidden: false,
+          isOneTime: false,
+          inviteOnly: false,
+          NOT: {
+            brand: {
+              is: {
+                customDomain: { not: null },
+                customDomainVerifiedAt: { not: null },
+              },
+            },
+          },
+        },
     orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
     select: {
       id: true,
@@ -61,6 +85,7 @@ export async function GET(req: NextRequest): Promise<Response> {
     {
       headers: {
         'Cache-Control': 'public, max-age=60, stale-while-revalidate=120',
+        Vary: 'Host, X-Forwarded-Host',
       },
     },
   );

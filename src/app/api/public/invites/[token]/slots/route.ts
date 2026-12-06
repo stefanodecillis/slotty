@@ -17,6 +17,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { DateTime } from 'luxon';
 
+import { resolveBrandByHost } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { getClientIp } from '@/lib/http/client-ip';
 import { computeSlots, validateSlotsWindow } from '@/lib/scheduling/compute';
@@ -83,11 +84,15 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
     );
   }
 
+  const activeBrand = await resolveBrandByHost(req.headers);
   const resolved = await resolveInviteByRawToken(params.token);
   if (resolved.status !== 'ok' || !resolved.eventType) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
   if (resolved.eventType.archived) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
+  if (activeBrand && resolved.eventType.brandId !== activeBrand.id) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 

@@ -31,6 +31,7 @@ import {
   ChevronDown,
   Link2,
   Check,
+  Globe,
 } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -72,6 +73,10 @@ export interface EventTypeRow {
   hidden: boolean;
   archived: boolean;
   destinationCalendar: { name: string } | null;
+  /** Fully resolved public booking URL (brand custom domain when verified). */
+  publicUrl?: string;
+  /** Verified brand custom domain this event type is served from, if any. */
+  customDomain?: string | null;
 }
 
 interface SortableItemProps {
@@ -179,7 +184,19 @@ function SortableItem({
           )}
         </div>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="truncate">/{eventType.slug}</span>
+          {eventType.customDomain ? (
+            <span
+              className="inline-flex min-w-0 items-center gap-1"
+              title={`Served from the brand domain ${eventType.customDomain}`}
+            >
+              <Globe className="h-3 w-3 shrink-0" />
+              <span className="truncate">
+                {eventType.customDomain}/{eventType.slug}
+              </span>
+            </span>
+          ) : (
+            <span className="truncate">/{eventType.slug}</span>
+          )}
           <span aria-hidden="true">·</span>
           <span>{eventType.durationMinutes} min</span>
           {eventType.destinationCalendar && (
@@ -291,7 +308,7 @@ export function EventTypesList({
   siteUrl,
 }: EventTypesListProps) {
   const queryClient = useQueryClient();
-  const buildPublicUrl = (slug: string) => `${siteUrl}/${slug}`;
+  const buildPublicUrl = (et: EventTypeRow) => et.publicUrl ?? `${siteUrl}/${et.slug}`;
 
   // Local state mirrors the props so we can do optimistic UI for reorder + archive.
   // Server-Component-rendered props are the source of truth on full page reloads;
@@ -405,7 +422,7 @@ export function EventTypesList({
                   <SortableItem
                     key={eventType.id}
                     eventType={eventType}
-                    publicUrl={buildPublicUrl(eventType.slug)}
+                    publicUrl={buildPublicUrl(eventType)}
                     onDuplicate={handleDuplicate}
                     onArchive={handleArchive}
                     onDelete={handleDelete}
@@ -442,7 +459,7 @@ export function EventTypesList({
                 <SortableItem
                   key={eventType.id}
                   eventType={eventType}
-                  publicUrl={buildPublicUrl(eventType.slug)}
+                  publicUrl={buildPublicUrl(eventType)}
                   onDuplicate={handleDuplicate}
                   onArchive={handleArchive}
                   onDelete={handleDelete}

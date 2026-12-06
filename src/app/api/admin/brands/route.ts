@@ -5,6 +5,11 @@ import { csrf } from '@/lib/auth/csrf';
 import { requireUser } from '@/lib/auth/session';
 import { db } from '@/lib/db';
 import { brandUpsertSchema } from '@/lib/brand/types';
+import {
+  DOMAIN_TAKEN_ERROR,
+  isCustomDomainConflict,
+  resolveCustomDomainChange,
+} from '@/lib/brand/custom-domain-update';
 import { logger } from '@/lib/logger';
 
 export const dynamic = 'force-dynamic';
@@ -31,6 +36,8 @@ export async function GET(): Promise<Response> {
       accentColor: b.accentColor,
       logoPath: b.logoPath,
       faviconPath: b.faviconPath,
+      customDomain: b.customDomain,
+      customDomainVerifiedAt: b.customDomainVerifiedAt?.toISOString() ?? null,
       createdAt: b.createdAt.toISOString(),
       updatedAt: b.updatedAt.toISOString(),
       isDefault: owner?.defaultBrandId === b.id,
@@ -57,14 +64,28 @@ async function postHandler(req: NextRequest): Promise<Response> {
     );
   }
 
-  const brand = await db.brand.create({
-    data: {
-      userId: user.id,
-      name: parsed.data.name,
-      primaryColor: parsed.data.primaryColor,
-      accentColor: parsed.data.accentColor,
-    },
-  });
+  const domain = await resolveCustomDomainChange(parsed.data.customDomain ?? null, null);
+  if (!domain.ok) return NextResponse.json(domain.body, { status: domain.status });
+
+  let brand;
+  try {
+    brand = await db.brand.create({
+      data: {
+        userId: user.id,
+        name: parsed.data.name,
+        primaryColor: parsed.data.primaryColor,
+        accentColor: parsed.data.accentColor,
+        customDomain: domain.customDomain,
+        customDomainVerifiedAt: null,
+      },
+    });
+  } catch (err) {
+    // Lost a race with another brand claiming the same domain.
+    if (domain.customDomain && isCustomDomainConflict(err)) {
+      return NextResponse.json({ error: DOMAIN_TAKEN_ERROR }, { status: 409 });
+    }
+    throw err;
+  }
 
   logger.info({ event: 'brand.created', userId: user.id, brandId: brand.id }, 'brand created');
 

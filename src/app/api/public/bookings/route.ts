@@ -18,6 +18,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 
+import { resolveBrandByHost } from '@/lib/brand/domain';
 import { getClientIp } from '@/lib/http/client-ip';
 import { consume } from '@/lib/ratelimit';
 import { logger } from '@/lib/logger';
@@ -89,6 +90,8 @@ export async function POST(req: NextRequest): Promise<Response> {
 
   const input = parsed.data;
 
+  const activeBrand = await resolveBrandByHost(req.headers);
+
   try {
     const result = await createBooking({
       eventTypeSlug: input.eventTypeSlug,
@@ -103,6 +106,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       clientRequestId: input.clientRequestId,
       password: input.password,
       via: input.via,
+      expectedBrandId: activeBrand?.id,
     });
     const times = {
       startAt: result.booking.startAt.toISOString(),
@@ -114,7 +118,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     // response did. We still return enough for the client to navigate to the
     // confirmation page (without `t=` they'll see the read-only view).
     if (result.idempotentReplay) {
-      const base = await makeManageUrl(result.booking.id, '');
+      const base = await makeManageUrl(result.booking.id, '', result.brand);
       return NextResponse.json(
         {
           id: result.booking.id,
@@ -134,7 +138,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         id: result.booking.id,
         status: result.booking.status,
         ...times,
-        manageUrl: await makeManageUrl(result.booking.id, result.rawRescheduleToken),
+        manageUrl: await makeManageUrl(result.booking.id, result.rawRescheduleToken, result.brand),
         cancelToken: result.rawCancelToken,
         rescheduleToken: result.rawRescheduleToken,
         meetingUrl: result.booking.meetingUrl,

@@ -2,24 +2,30 @@
  * Descriptor URLs for the human booking pages, for `<link rel="alternate">`
  * and the on-page hint.
  */
-import { getPublicUrl } from '@/lib/site-url/store';
+import { type BrandDomainFields, getPublicUrlForBrand } from '@/lib/brand/domain';
 
 export interface AgentLinks {
   json: string;
   markdown: string;
 }
 
-async function build(path: string): Promise<AgentLinks> {
-  const json = `${await getPublicUrl()}${path}`;
+async function build(path: string, brand?: BrandDomainFields | null): Promise<AgentLinks> {
+  const json = `${await getPublicUrlForBrand(brand)}${path}`;
   return { json, markdown: `${json}?format=markdown` };
 }
 
-export function agentLinksForSlug(slug: string): Promise<AgentLinks> {
-  return build(`/api/agent/links/${encodeURIComponent(slug)}`);
+export function agentLinksForSlug(
+  slug: string,
+  brand?: BrandDomainFields | null,
+): Promise<AgentLinks> {
+  return build(`/api/agent/links/${encodeURIComponent(slug)}`, brand);
 }
 
-export function agentLinksForInvite(token: string): Promise<AgentLinks> {
-  return build(`/api/agent/invites/${encodeURIComponent(token)}`);
+export function agentLinksForInvite(
+  token: string,
+  brand?: BrandDomainFields | null,
+): Promise<AgentLinks> {
+  return build(`/api/agent/invites/${encodeURIComponent(token)}`, brand);
 }
 
 /** Next.js `metadata.alternates` for a booking page. */
