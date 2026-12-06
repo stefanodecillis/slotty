@@ -166,6 +166,30 @@ export function extractRequestHost(
 }
 
 /**
+ * Return `true` if `hostname` matches `SLOTTY_PUBLIC_URL`, the runtime
+ * `getPublicUrl()` override, or `SLOTTY_ADMIN_ORIGIN`.
+ */
+export async function isReservedBrandHost(
+  hostname: string | null | undefined,
+  opts?: { publicUrl?: string; effectivePublicUrl?: string; adminOrigin?: string },
+): Promise<boolean> {
+  if (!hostname) return false;
+  const normalized = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  if (!normalized) return false;
+
+  const publicHost = safeHostname(opts?.publicUrl ?? env.SLOTTY_PUBLIC_URL);
+  if (publicHost && normalized === publicHost) return true;
+
+  const effectivePublicHost = safeHostname(opts?.effectivePublicUrl ?? (await getPublicUrl()));
+  if (effectivePublicHost && normalized === effectivePublicHost) return true;
+
+  const adminHost = safeHostname(opts?.adminOrigin ?? env.SLOTTY_ADMIN_ORIGIN);
+  if (adminHost && normalized === adminHost) return true;
+
+  return false;
+}
+
+/**
  * Resolve a hostname to its verified Brand, or `null` if the request is for
  * the primary public host, the admin host, or an unknown/unverified host.
  */
@@ -177,14 +201,7 @@ export async function resolveBrandByHostname(
   const normalized = hostname.trim().toLowerCase().replace(/\.+$/, '');
   if (!normalized || !normalized.includes('.')) return null;
 
-  const publicHost = safeHostname(opts?.publicUrl ?? env.SLOTTY_PUBLIC_URL);
-  if (publicHost && normalized === publicHost) return null;
-
-  const effectivePublicHost = safeHostname(opts?.effectivePublicUrl ?? (await getPublicUrl()));
-  if (effectivePublicHost && normalized === effectivePublicHost) return null;
-
-  const adminHost = safeHostname(opts?.adminOrigin ?? env.SLOTTY_ADMIN_ORIGIN);
-  if (adminHost && normalized === adminHost) return null;
+  if (await isReservedBrandHost(normalized, opts)) return null;
 
   const brand = await db.brand.findFirst({
     where: {
@@ -246,6 +263,35 @@ export async function resolveBrandFromHeaderFn(
 export function getBrandOrigin(brand: BrandDomainFields | null | undefined): string | null {
   if (!brand?.customDomain || !brand.customDomainVerifiedAt) return null;
   return `https://${brand.customDomain}`;
+}
+
+/**
+ * Return the canonical `https://<customDomain>` origin to redirect a primary-host
+ * visitor to, or `null` when no redirect should happen.
+ *
+ * Refuses to redirect when the brand's custom domain collides with any reserved
+ * primary/admin host (including a runtime `SiteSetting.publicUrl` override) or
+ * with the incoming request host — preventing infinite self-redirect loops.
+ */
+export async function getBrandRedirectOrigin(
+  brand: BrandDomainFields | null | undefined,
+  getHeaders: () => Headers,
+): Promise<string | null> {
+  const origin = getBrandOrigin(brand);
+  if (!origin || !brand?.customDomain) return null;
+
+  const targetHost = brand.customDomain.trim().toLowerCase().replace(/\.+$/, '');
+  if (await isReservedBrandHost(targetHost)) return null;
+
+  let reqHost: string | null = null;
+  try {
+    reqHost = extractRequestHost(getHeaders());
+  } catch {
+    reqHost = null;
+  }
+  if (reqHost && reqHost === targetHost) return null;
+
+  return origin;
 }
 
 /**

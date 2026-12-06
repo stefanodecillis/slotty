@@ -3,7 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 
 import { agentAlternates, agentLinksForSlug } from '@/lib/agent/links';
-import { getBrandOrigin, resolveBrandFromHeaderFn } from '@/lib/brand/domain';
+import { getBrandRedirectOrigin, resolveBrandFromHeaderFn } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { renderMarkdown } from '@/lib/markdown';
 
@@ -84,7 +84,7 @@ export default async function EventTypePage({ params }: PageProps) {
   if (activeBrand) {
     if (eventType.brandId !== activeBrand.id) notFound();
   } else {
-    const brandOrigin = getBrandOrigin(eventType.brand);
+    const brandOrigin = await getBrandRedirectOrigin(eventType.brand, headers);
     if (brandOrigin) {
       redirect(`${brandOrigin}/${encodeURIComponent(eventType.slug)}`);
     }

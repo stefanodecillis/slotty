@@ -7,7 +7,7 @@ import { DateTime } from 'luxon';
 import { Calendar, CalendarOff, CheckCircle2, RefreshCw, StickyNote, User, Video } from 'lucide-react';
 
 import { hexToHsl, readableForegroundHsl } from '@/lib/brand/css';
-import { getBrandOrigin, resolveBrandFromHeaderFn } from '@/lib/brand/domain';
+import { getBrandRedirectOrigin, resolveBrandFromHeaderFn } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { verifyBookingToken } from '@/lib/booking/tokens';
 
@@ -120,7 +120,7 @@ export default async function BookingPage({ params, searchParams }: PageProps) {
   if (activeBrand) {
     if (booking.eventType.brandId !== activeBrand.id) notFound();
   } else {
-    const brandOrigin = getBrandOrigin(booking.eventType.brand);
+    const brandOrigin = await getBrandRedirectOrigin(booking.eventType.brand, headers);
     if (brandOrigin) {
       const qs = providedToken ? `?t=${encodeURIComponent(providedToken)}` : '';
       redirect(`${brandOrigin}/b/${encodeURIComponent(booking.id)}${qs}`);

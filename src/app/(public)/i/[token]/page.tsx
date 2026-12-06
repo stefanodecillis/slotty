@@ -3,7 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 import { Calendar, LinkIcon } from 'lucide-react';
 
-import { getBrandOrigin, resolveBrandFromHeaderFn } from '@/lib/brand/domain';
+import { getBrandRedirectOrigin, resolveBrandFromHeaderFn } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { renderMarkdown } from '@/lib/markdown';
 import { resolveInviteByRawToken } from '@/lib/booking/invite';
@@ -80,7 +80,7 @@ export default async function InvitePage({ params, searchParams }: PageProps) {
     : null;
 
   if (!activeBrand) {
-    const brandOrigin = getBrandOrigin(brand);
+    const brandOrigin = await getBrandRedirectOrigin(brand, headers);
     if (brandOrigin) {
       const qs = serializeSearchParams(searchParams);
       redirect(`${brandOrigin}/i/${encodeURIComponent(params.token)}${qs}`);

@@ -11,7 +11,7 @@ import { makeManageUrl } from '@/lib/booking/create';
 import { generateToken } from '@/lib/crypto';
 import { resolveCustomDomainChange } from '@/lib/brand/custom-domain-update';
 import { PROBE_HEADER, registerProbeNonce } from '@/lib/brand/dns-check';
-import { resolveBrandByHostname } from '@/lib/brand/domain';
+import { getBrandRedirectOrigin, resolveBrandByHostname } from '@/lib/brand/domain';
 import { db } from '@/lib/db';
 import { _resetForTests as resetRateLimits } from '@/lib/ratelimit';
 import { _resetCacheForTests as resetSiteUrlCache, setPublicUrl } from '@/lib/site-url/store';
@@ -263,12 +263,41 @@ describe('brand custom domain public isolation and URL generation', () => {
     if (!rejected.ok) expect(rejected.status).toBe(422);
 
     // Even if a brand already held that domain before the site URL override changed,
-    // routing must never scope the primary public site to that brand.
+    // routing must never scope the primary public site to that brand or loop-redirect to it.
     await db.brand.update({
       where: { id: feltBrand.id },
       data: { customDomain: 'book.override.dev', customDomainVerifiedAt: new Date() },
     });
+    const collidedBrand = {
+      customDomain: 'book.override.dev',
+      customDomainVerifiedAt: new Date(),
+    };
     expect(await resolveBrandByHostname('book.override.dev')).toBeNull();
+    expect(
+      await getBrandRedirectOrigin(
+        collidedBrand,
+        () => new Headers({ 'x-forwarded-host': 'book.override.dev' }),
+      ),
+    ).toBeNull();
+    expect(
+      await getBrandRedirectOrigin(
+        collidedBrand,
+        () => new Headers({ host: 'localhost:3000' }),
+      ),
+    ).toBeNull();
+
+    // And a normal non-colliding verified brand still redirects when hit from the primary host,
+    // but never self-redirects when already on that host.
+    const normalBrand = { customDomain: 'book.acme.dev', customDomainVerifiedAt: new Date() };
+    expect(
+      await getBrandRedirectOrigin(normalBrand, () => new Headers({ host: 'localhost:3000' })),
+    ).toBe('https://book.acme.dev');
+    expect(
+      await getBrandRedirectOrigin(
+        normalBrand,
+        () => new Headers({ 'x-forwarded-host': 'book.acme.dev' }),
+      ),
+    ).toBeNull();
   });
 
   it('scopes GET /api/public/polls/[token] to the brand host and disables Google import on custom brand domains', async () => {

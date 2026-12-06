@@ -90,6 +90,18 @@ export async function setPublicUrl(value: string | null): Promise<void> {
   }
   const normalised = normaliseUrl(parsed.data);
 
+  // Never allow the primary site URL override to collide with a brand's custom domain.
+  const overrideHost = new URL(normalised).hostname.toLowerCase().replace(/\.+$/, '');
+  const conflictingBrand = await db.brand.findFirst({
+    where: { customDomain: overrideHost },
+    select: { name: true },
+  });
+  if (conflictingBrand) {
+    throw new InvalidPublicUrlError(
+      `${overrideHost} is already assigned to brand "${conflictingBrand.name}". Remove it from that brand first.`,
+    );
+  }
+
   await db.siteSetting.upsert({
     where: { key: KEY },
     create: { key: KEY, value: normalised },
