@@ -205,7 +205,9 @@ async function resolveGuestsAcrossAccounts(
 
     for (const email of emails) {
       const state = states.get(email)!;
-      if (state.accessible) continue;
+      // Only stop trying fallback accounts once we have a complete (non-partial)
+      // result for this guest.
+      if (state.accessible && !state.hadPartialError) continue;
       const candidate = plans.get(email)![round];
       if (!candidate) continue;
       const bucket = byAccount.get(candidate.id);
@@ -225,15 +227,28 @@ async function resolveGuestsAcrossAccounts(
             const state = states.get(email)!;
             const entry = result[email];
             if (entry?.accessible) {
-              state.accessible = true;
-              state.viaAccountEmail = account.googleUserEmail;
-              state.reason = undefined;
-              state.hadTransportError = false;
-              state.hadPartialError = Boolean(entry.partialError);
-              state.intervals = entry.busy.map((b) => ({
+              const nextIntervals = entry.busy.map((b) => ({
                 start: b.start.getTime(),
                 end: b.end.getTime(),
               }));
+              if (!entry.partialError) {
+                // Full response supersedes any earlier partial result.
+                state.accessible = true;
+                state.viaAccountEmail = account.googleUserEmail;
+                state.reason = undefined;
+                state.hadTransportError = false;
+                state.hadPartialError = false;
+                state.intervals = nextIntervals;
+              } else {
+                // Keep the union of busy times across partial responses while
+                // continuing to try any remaining fallback accounts.
+                state.accessible = true;
+                state.viaAccountEmail ??= account.googleUserEmail;
+                state.reason = entry.errorReason ?? state.reason;
+                state.hadTransportError = false;
+                state.hadPartialError = true;
+                state.intervals = mergeIntervals([...state.intervals, ...nextIntervals]);
+              }
             } else if (!state.accessible) {
               state.reason = entry?.errorReason ?? 'notFound';
             }
@@ -330,9 +345,11 @@ export async function getGuestBusyIntervals(args: GetGuestBusyArgs): Promise<Int
   }
 
   // If every account query failed with a transport error and we have a stale
-  // cache entry, serve stale rather than dropping known conflicts.
-  if (!anySucceeded && anyTransportError && cached) {
-    return clipIntervals(cached.intervals, fromMs, toMs);
+  // cache entry, serve stale rather than dropping known conflicts. Similarly,
+  // if any guest only had a partial-chunk result, union with stale cached
+  // intervals so conflicts in the failed chunk window remain protected.
+  if (cached && ((!anySucceeded && anyTransportError) || anyPartialError)) {
+    for (const iv of cached.intervals) allIntervals.push(iv);
   }
 
   const merged = mergeIntervals(allIntervals);

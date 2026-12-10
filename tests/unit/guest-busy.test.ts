@@ -809,17 +809,24 @@ describe('checkGuestCalendarAccess & one-time link optional persistence', () => 
       busy: [{ start: chunk1BusyStart, end: chunk1BusyEnd }],
     });
 
-    // Also verify getGuestBusyIntervals returns those intervals without caching partial errors.
-    let fbCalls = 0;
-    const fbSpy = spyOn(gcal, 'queryFreeBusy').mockImplementation(async () => {
-      fbCalls += 1;
+    // Also verify getGuestBusyIntervals tries fallback accounts on partialError,
+    // keeps earlier busy times when fallback fails, and skips caching partial results.
+    const fbCalls: string[] = [];
+    const fbSpy = spyOn(gcal, 'queryFreeBusy').mockImplementation(async (accountId) => {
+      fbCalls.push(accountId);
+      if (accountId === workAccount.id) {
+        return {
+          'colleague@felt.com': {
+            accessible: true,
+            partialError: true,
+            errorReason: 'backendError',
+            busy: [{ start: chunk1BusyStart, end: chunk1BusyEnd }],
+          },
+        };
+      }
+      // Fallback account cannot see the colleague calendar.
       return {
-        'colleague@felt.com': {
-          accessible: true,
-          partialError: true,
-          errorReason: 'backendError',
-          busy: [{ start: chunk1BusyStart, end: chunk1BusyEnd }],
-        },
+        'colleague@felt.com': { accessible: false, busy: [], errorReason: 'notFound' },
       };
     });
     cleanups.push(() => fbSpy.mockRestore());
@@ -838,7 +845,56 @@ describe('checkGuestCalendarAccess & one-time link optional persistence', () => 
     });
     expect(first).toEqual([{ start: chunk1BusyStart.getTime(), end: chunk1BusyEnd.getTime() }]);
     expect(second).toEqual([{ start: chunk1BusyStart.getTime(), end: chunk1BusyEnd.getTime() }]);
-    // Second call retried because the partialError result was not cached.
-    expect(fbCalls).toBe(2);
+    // Both workAccount and fallback personalAccount were queried on each call
+    // because the partialError result was not cached.
+    expect(fbCalls).toHaveLength(4);
+
+    // If the fallback account returns a complete (non-partial) response, it
+    // supersedes the partial result and gets cached.
+    const chunk2BusyStart = new Date('2026-07-25T14:00:00Z');
+    const chunk2BusyEnd = new Date('2026-07-25T15:00:00Z');
+    fbCalls.length = 0;
+    fbSpy.mockImplementation(async (accountId) => {
+      fbCalls.push(accountId);
+      if (accountId === workAccount.id) {
+        return {
+          'colleague@felt.com': {
+            accessible: true,
+            partialError: true,
+            errorReason: 'backendError',
+            busy: [{ start: chunk1BusyStart, end: chunk1BusyEnd }],
+          },
+        };
+      }
+      return {
+        'colleague@felt.com': {
+          accessible: true,
+          busy: [
+            { start: chunk1BusyStart, end: chunk1BusyEnd },
+            { start: chunk2BusyStart, end: chunk2BusyEnd },
+          ],
+        },
+      };
+    });
+
+    const full = await getGuestBusyIntervals({
+      emails: ['colleague@felt.com'],
+      preferredAccountId: workAccount.id,
+      from: rangeStart,
+      to: rangeEnd,
+    });
+    expect(full).toEqual([
+      { start: chunk1BusyStart.getTime(), end: chunk1BusyEnd.getTime() },
+      { start: chunk2BusyStart.getTime(), end: chunk2BusyEnd.getTime() },
+    ]);
+    expect(fbCalls).toHaveLength(2);
+    // Subsequent read hits cache.
+    await getGuestBusyIntervals({
+      emails: ['colleague@felt.com'],
+      preferredAccountId: workAccount.id,
+      from: rangeStart,
+      to: rangeEnd,
+    });
+    expect(fbCalls).toHaveLength(2);
   });
 });
