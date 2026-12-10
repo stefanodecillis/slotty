@@ -33,3 +33,20 @@ export function resyncCalendarAccount(accountId: string): Promise<unknown> {
     body: JSON.stringify({ accountId }),
   });
 }
+
+export interface GuestCalendarCheckResult {
+  email: string;
+  accessible: boolean;
+  viaAccountEmail?: string;
+  reason?: string;
+}
+
+export function checkGuestCalendars(payload: {
+  emails: string[];
+  destinationAccountId?: string;
+}): Promise<{ results: GuestCalendarCheckResult[] }> {
+  return http('/api/admin/calendars/check-guests', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}

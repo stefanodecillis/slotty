@@ -20,6 +20,13 @@ import {
   type ScheduleWithRules,
 } from './availability';
 import { getBusyIntervals } from './busy';
+import { getGuestBusyIntervals } from './guest-busy';
+import {
+  mergeHiddenGuests,
+  parseHiddenGuests,
+  requiredHiddenGuestEmails,
+  type HiddenGuest,
+} from '@/lib/hidden-guests';
 import {
   isoDateInZone,
   isoWeekInZone,
@@ -61,6 +68,18 @@ export interface ComputeSlotsArgs {
   };
   /** Booking left out of the cap counts (the one being rescheduled). Bypasses the cache. */
   excludeBookingId?: string;
+  /**
+   * Extra hidden guests (e.g. per-invite overrides on `BookingInvite`) merged
+   * with `eventType.hiddenGuestsJson`. Required guests have their Google
+   * Calendar free/busy checked when accessible.
+   */
+  extraHiddenGuests?: readonly HiddenGuest[];
+  /**
+   * Existing booking span to subtract from guest free/busy intervals during a
+   * reschedule, so shifting a meeting doesn't collide with itself on a
+   * colleague's calendar. Bypasses the cache.
+   */
+  excludeInterval?: { start: Date; end: Date };
   /** Skip the cache (used by tests). */
   noCache?: boolean;
 }
@@ -312,16 +331,25 @@ export async function computeSlots(args: ComputeSlotsArgs): Promise<SlotResult> 
     ? bookingCursor._max.updatedAt.getTime()
     : 0;
 
+  const requiredGuests = requiredHiddenGuestEmails(
+    mergeHiddenGuests(
+      parseHiddenGuests(eventType.hiddenGuestsJson),
+      args.extraHiddenGuests ?? [],
+    ),
+  );
+  const guestKey = requiredGuests.slice().sort().join(',');
+
   const cacheKey = makeKey({
     eventTypeId: eventType.id,
     fromMs: effectiveFromMs,
     toMs: effectiveToMs,
     tz: bookerTz,
     busyMaxUpdatedAtMs: Math.max(busyMaxUpdatedAtMs, bookingMaxUpdatedAtMs),
+    guestKey,
   });
 
-  // Results that leave a booking out of the caps aren't shareable.
-  const useCache = !args.noCache && !args.excludeBookingId;
+  // Results that leave a booking or interval out aren't shareable.
+  const useCache = !args.noCache && !args.excludeBookingId && !args.excludeInterval;
   if (useCache) {
     const hit = cacheGet(cacheKey);
     if (hit) return hit;
@@ -352,14 +380,40 @@ export async function computeSlots(args: ComputeSlotsArgs): Promise<SlotResult> 
     return emptyResult;
   }
 
-  // 2) Busy intervals (Google + future Phase 7 bookings).
-  const busy = await getBusyIntervals(
-    user.id,
-    new Date(effectiveFromMs),
-    new Date(effectiveToMs),
-  );
+  // 2) Busy intervals: owner's synced Google events + Slotty bookings, plus
+  //    required auto-invited colleagues' Google free/busy (when accessible).
+  const [ownerBusy, rawGuestBusy] = await Promise.all([
+    getBusyIntervals(
+      user.id,
+      new Date(effectiveFromMs),
+      new Date(effectiveToMs),
+    ),
+    requiredGuests.length > 0
+      ? getGuestBusyIntervals({
+          emails: requiredGuests,
+          preferredAccountId: eventType.destinationAccountId,
+          from: new Date(effectiveFromMs),
+          to: new Date(effectiveToMs),
+          noCache: args.noCache,
+        })
+      : Promise.resolve<Interval[]>([]),
+  ]);
 
-  // 3) Buffer-aware candidate starts.
+  // When rescheduling, subtract the existing booking's own span from guest
+  // free/busy so moving a meeting slightly doesn't collide with itself on a
+  // colleague's calendar.
+  const guestBusy =
+    args.excludeInterval && rawGuestBusy.length > 0
+      ? subtract(rawGuestBusy, [
+          {
+            start: args.excludeInterval.start.getTime(),
+            end: args.excludeInterval.end.getTime(),
+          },
+        ])
+      : rawGuestBusy;
+
+  // 3) Buffer-aware candidate starts. Owner's buffers protect the owner's own
+  //    busy blocks; colleagues' busy blocks forbid exact overlap only.
   const durationMs = eventType.durationMinutes * 60 * 1000;
   const bufferBeforeMs = eventType.bufferBeforeMin * 60 * 1000;
   const bufferAfterMs = eventType.bufferAfterMin * 60 * 1000;
@@ -371,12 +425,20 @@ export async function computeSlots(args: ComputeSlotsArgs): Promise<SlotResult> 
     bufferAfterMs,
   );
 
-  const exclusions = busyExclusionsForCandidateStart(
-    busy,
+  const ownerExclusions = busyExclusionsForCandidateStart(
+    ownerBusy,
     durationMs,
     bufferBeforeMs,
     bufferAfterMs,
   );
+  const guestExclusions =
+    guestBusy.length > 0
+      ? busyExclusionsForCandidateStart(guestBusy, durationMs, 0, 0)
+      : [];
+  const exclusions =
+    guestExclusions.length > 0
+      ? mergeIntervals([...ownerExclusions, ...guestExclusions])
+      : ownerExclusions;
 
   const candidates = subtract(candidateBase, exclusions);
 

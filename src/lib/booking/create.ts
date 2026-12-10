@@ -37,7 +37,12 @@ import { insertEvent, extractMeetingUrl } from '@/lib/google/calendar';
 import { emit } from '@/lib/webhooks/emit';
 import { type BrandDomainFields, getPublicUrlForBrand } from '@/lib/brand/domain';
 import { resolveInviteByRawToken, claimInviteAtomically } from './invite';
-import { parseHiddenGuests } from '@/lib/eventtype/service';
+import {
+  mergeHiddenGuests,
+  optionalHiddenGuestEmailSet,
+  parseHiddenGuests,
+  type HiddenGuest,
+} from '@/lib/hidden-guests';
 import { checkAnswers, type AnswerProblem } from './answers';
 
 export type EventTypeWithQuestions = EventType & { questions: EventTypeQuestion[] };
@@ -147,6 +152,8 @@ function buildGoogleEventPayload(args: {
   startAt: Date;
   endAt: Date;
   additionalGuests: string[];
+  /** Lowercased emails that should be invited as optional attendees on Google Calendar. */
+  optionalGuestEmails: ReadonlySet<string>;
   notes: string | undefined;
   answers: Record<string, string>;
   questions: EventTypeQuestion[];
@@ -163,6 +170,7 @@ function buildGoogleEventPayload(args: {
     startAt,
     endAt,
     additionalGuests,
+    optionalGuestEmails,
     notes,
     answers,
     questions,
@@ -201,7 +209,12 @@ function buildGoogleEventPayload(args: {
     { email: bookerEmail, displayName: bookerName, responseStatus: 'needsAction' },
   ];
   for (const g of additionalGuests) {
-    attendees.push({ email: g, responseStatus: 'needsAction' });
+    const isOptional = optionalGuestEmails.has(g.trim().toLowerCase());
+    attendees.push({
+      email: g,
+      responseStatus: 'needsAction',
+      ...(isOptional ? { optional: true } : {}),
+    });
   }
 
   const payload: calendar_v3.Schema$Event = {
@@ -260,6 +273,7 @@ async function assertSlotStillAvailable(
   user: User,
   startAt: Date,
   bookerTz: string,
+  extraHiddenGuests: readonly HiddenGuest[] = [],
 ): Promise<void> {
   const from = new Date(startAt.getTime() - 24 * 60 * 60 * 1000);
   const to = new Date(startAt.getTime() + RECHECK_WINDOW_DAYS * 24 * 60 * 60 * 1000);
@@ -269,6 +283,7 @@ async function assertSlotStillAvailable(
     from,
     to,
     bookerTz,
+    extraHiddenGuests,
     noCache: true,
   });
   const targetIso = startAt.toISOString();
@@ -431,23 +446,34 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
   // then owner-configured. Case-insensitive dedupe; booker's own email filtered out.
   const eventHiddenGuests = parseHiddenGuests(eventType.hiddenGuestsJson);
   const inviteHiddenGuests = parseHiddenGuests(inviteHiddenGuestsJson);
+  const mergedHiddenGuests = mergeHiddenGuests(eventHiddenGuests, inviteHiddenGuests);
   const bookerEmailKey = input.bookerEmail.trim().toLowerCase();
   const seen = new Set<string>([bookerEmailKey]);
+  const bookerTypedKeys = new Set<string>();
   const additionalGuests: string[] = [];
   const HIDDEN_MERGE_HARD_CAP = 20;
-  const pushIfNew = (raw: string): void => {
+  const pushIfNew = (raw: string, fromBooker: boolean): void => {
     if (additionalGuests.length >= HIDDEN_MERGE_HARD_CAP) return;
     if (typeof raw !== 'string') return;
     const trimmed = raw.trim();
     if (!trimmed) return;
     const key = trimmed.toLowerCase();
+    if (fromBooker) bookerTypedKeys.add(key);
     if (seen.has(key)) return;
     seen.add(key);
     additionalGuests.push(trimmed);
   };
-  for (const g of input.additionalGuests ?? []) pushIfNew(g);
-  for (const g of eventHiddenGuests) pushIfNew(g);
-  for (const g of inviteHiddenGuests) pushIfNew(g);
+  for (const g of input.additionalGuests ?? []) pushIfNew(g, true);
+  for (const g of eventHiddenGuests) pushIfNew(g.email, false);
+  for (const g of inviteHiddenGuests) pushIfNew(g.email, false);
+
+  // An attendee is marked optional on Google Calendar iff they were added only
+  // as an optional hidden guest (required wins if the booker typed them or if
+  // either the event type or invite marked them required).
+  const optionalGuestEmails = new Set<string>();
+  for (const email of optionalHiddenGuestEmailSet(mergedHiddenGuests)) {
+    if (!bookerTypedKeys.has(email)) optionalGuestEmails.add(email);
+  }
 
   const answers = checked.answers;
 
@@ -459,7 +485,13 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
       // pulls from many tables — the read-after-write race is closed by the
       // unique index on (eventTypeId, clientRequestId) and by the cache
       // invalidation that happens at the end of this function.
-      await assertSlotStillAvailable(eventTypeForTx, owner, startAt, input.bookerTimezone);
+      await assertSlotStillAvailable(
+        eventTypeForTx,
+        owner,
+        startAt,
+        input.bookerTimezone,
+        inviteHiddenGuests,
+      );
 
       const created = await tx.booking.create({
         data: {
@@ -530,6 +562,7 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
     startAt,
     endAt,
     additionalGuests,
+    optionalGuestEmails,
     notes: input.notes,
     answers,
     questions: eventType.questions,

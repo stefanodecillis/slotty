@@ -12,6 +12,7 @@ import { db } from '@/lib/db';
 import { logger } from '@/lib/logger';
 import { enqueueJob } from '@/lib/jobs/scheduler';
 import { readJsonOrForm } from '@/lib/http/body';
+import { invalidateGuestBusyCache } from '@/lib/scheduling/guest-busy';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,6 +42,7 @@ async function handler(req: NextRequest): Promise<Response> {
   for (const id of ids) {
     await enqueueJob('incremental_sync', { calendarId: id });
   }
+  invalidateGuestBusyCache();
 
   logger.info({ event: 'oauth.resync.triggered', count: ids.length }, 'resync requested');
 

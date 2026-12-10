@@ -3,6 +3,12 @@ import { db } from '@/lib/db';
 import { hashPassword } from '@/lib/auth/password';
 import { eventTypeInputSchema } from './validator';
 import type { EventTypeInput } from './validator';
+import {
+  parseHiddenGuests,
+  serializeHiddenGuests,
+  type HiddenGuest,
+  type HiddenGuestInput,
+} from '@/lib/hidden-guests';
 import { logger } from '@/lib/logger';
 import { DefaultCalendarError, resolveDefaultCalendarId } from '@/lib/google/default-calendar';
 
@@ -68,20 +74,9 @@ async function resolveDestination(destinationAccountId: string): Promise<string>
   }
 }
 
-// Canonicalize a list of emails: trim, lowercase, drop blanks, dedupe.
-// Order is preserved (first occurrence wins) so the admin sees their own
-// ordering in the chip input after a round-trip.
-function canonicalizeEmails(emails: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of emails) {
-    const e = raw.trim().toLowerCase();
-    if (!e || seen.has(e)) continue;
-    seen.add(e);
-    out.push(e);
-  }
-  return out;
-}
+export type EventTypeServiceInput = Omit<EventTypeInput, 'hiddenGuests'> & {
+  hiddenGuests: readonly HiddenGuestInput[];
+};
 
 async function validateBrandOwnership(
   userId: string,
@@ -112,7 +107,10 @@ export class ServiceError extends Error {
 // CRUD operations
 // ─────────────────────────────────────────────────────────────
 
-export async function createEventType(userId: string, input: EventTypeInput): Promise<EventType> {
+export async function createEventType(
+  userId: string,
+  input: EventTypeServiceInput,
+): Promise<EventType> {
   const destinationCalendarId = await resolveDestination(input.destinationAccountId);
   await validateBrandOwnership(userId, input.brandId);
 
@@ -147,7 +145,7 @@ export async function createEventType(userId: string, input: EventTypeInput): Pr
       confirmationMd: input.confirmationMd ?? null,
       redirectUrl: input.redirectUrl ?? null,
       sendReminders: input.sendReminders,
-      hiddenGuestsJson: JSON.stringify(canonicalizeEmails(input.hiddenGuests)),
+      hiddenGuestsJson: serializeHiddenGuests(input.hiddenGuests),
       position: 0,
       archived: false,
       questions: {
@@ -167,7 +165,7 @@ export async function createEventType(userId: string, input: EventTypeInput): Pr
 export async function updateEventType(
   eventTypeId: string,
   userId: string,
-  input: EventTypeInput,
+  input: EventTypeServiceInput,
 ): Promise<EventType> {
   const existing = await db.eventType.findUnique({
     where: { id: eventTypeId },
@@ -224,7 +222,7 @@ export async function updateEventType(
         confirmationMd: input.confirmationMd ?? null,
         redirectUrl: input.redirectUrl ?? null,
         sendReminders: input.sendReminders,
-        hiddenGuestsJson: JSON.stringify(canonicalizeEmails(input.hiddenGuests)),
+        hiddenGuestsJson: serializeHiddenGuests(input.hiddenGuests),
         questions: {
           create: (input.questions ?? []).map((q, i) => ({
             label: q.label,
@@ -392,24 +390,10 @@ export async function archiveEventTypesForAccount(accountId: string): Promise<nu
 }
 
 // ─────────────────────────────────────────────────────────────
-// Hidden guests helpers
+// Hidden guests helpers (re-exported from @/lib/hidden-guests)
 // ─────────────────────────────────────────────────────────────
-
-// Parse a stored `hidden_guests_json` payload back into an email[]. Bad input
-// (malformed JSON, wrong shape) collapses to [] — the column is admin-supplied
-// and round-tripped through `canonicalizeEmails`, so a parse failure means
-// a manual edit or a future schema drift; either way it's safer to skip the
-// silent attendees than to crash the booking flow.
-export function parseHiddenGuests(json: string | null | undefined): string[] {
-  if (!json) return [];
-  try {
-    const parsed = JSON.parse(json) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((v): v is string => typeof v === 'string');
-  } catch {
-    return [];
-  }
-}
+export { parseHiddenGuests, serializeHiddenGuests };
+export type { HiddenGuest, HiddenGuestInput };
 
 // ─────────────────────────────────────────────────────────────
 // Re-export schema for convenience

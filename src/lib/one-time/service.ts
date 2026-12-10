@@ -32,6 +32,12 @@ import { DefaultCalendarError, resolveDefaultCalendarId } from '@/lib/google/def
 import { invalidate as invalidateSlotCache } from '@/lib/scheduling/cache';
 import { getBrandOrigin, getPublicUrlForBrand } from '@/lib/brand/domain';
 import { getPublicUrl } from '@/lib/site-url/store';
+import {
+  parseHiddenGuests,
+  serializeHiddenGuests,
+  type HiddenGuest,
+  type HiddenGuestInput,
+} from '@/lib/hidden-guests';
 import { logger } from '@/lib/logger';
 import { MAX_POLL_PARTICIPANTS, type GroupPollSettings } from '@/lib/group-poll/validator';
 import { answeredEmails, checkPollReady } from '@/lib/group-poll/service';
@@ -101,7 +107,7 @@ export interface OneTimeLinkDetail {
     durationMinutes: number;
     destinationAccountId: string;
     availability: OneTimeAvailabilityInput;
-    hiddenGuests: string[];
+    hiddenGuests: HiddenGuest[];
     note: string | null;
     expiresAt: string | null;
     descriptionMd: string | null;
@@ -124,17 +130,9 @@ export interface OneTimeLinkDetail {
 // Helpers
 // ─────────────────────────────────────────────────────────────
 
-function canonicalizeEmails(emails: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of emails) {
-    const e = raw.trim().toLowerCase();
-    if (!e || seen.has(e)) continue;
-    seen.add(e);
-    out.push(e);
-  }
-  return out;
-}
+export type OneTimeLinkServiceInput = Omit<OneTimeLinkInput, 'hiddenGuests'> & {
+  hiddenGuests: readonly HiddenGuestInput[];
+};
 
 function parseEmails(json: string | null | undefined): string[] {
   if (!json) return [];
@@ -294,7 +292,7 @@ async function replacePrivateSchedule(
 }
 
 /** Event-type columns driven directly by the form. */
-function eventTypeFields(input: OneTimeLinkInput, destinationCalendarId: string) {
+function eventTypeFields(input: OneTimeLinkServiceInput, destinationCalendarId: string) {
   const needsLocationValue = input.locationKind === 'in_person' || input.locationKind === 'custom_link';
   return {
     title: input.title,
@@ -313,7 +311,7 @@ function eventTypeFields(input: OneTimeLinkInput, destinationCalendarId: string)
     slotIntervalMin: input.slotIntervalMin,
     confirmationMd: input.confirmationMd?.trim() || null,
     sendReminders: input.sendReminders,
-    hiddenGuestsJson: JSON.stringify(canonicalizeEmails(input.hiddenGuests)),
+    hiddenGuestsJson: serializeHiddenGuests(input.hiddenGuests),
     brandId: input.brandId ?? null,
   };
 }
@@ -353,7 +351,7 @@ async function pollSummary(
 
 export async function createOneTimeLink(
   userId: string,
-  input: OneTimeLinkInput,
+  input: OneTimeLinkServiceInput,
 ): Promise<{ eventTypeId: string; inviteId: string; url: string; expiresAt: string | null }> {
   const destinationCalendarId = await resolveDestination(input.destinationAccountId);
   const brand = await validateBrand(userId, input.brandId);
@@ -476,7 +474,7 @@ export async function getOneTimeLink(
       durationMinutes: et.durationMinutes,
       destinationAccountId: et.destinationAccountId,
       availability,
-      hiddenGuests: parseEmails(et.hiddenGuestsJson),
+      hiddenGuests: parseHiddenGuests(et.hiddenGuestsJson),
       note: invite.note,
       expiresAt: invite.expiresAt ? invite.expiresAt.toISOString() : null,
       descriptionMd: et.descriptionMd,
@@ -567,7 +565,7 @@ export async function listOneTimeLinks(
       note: invite.note,
       createdAt: invite.createdAt.toISOString(),
       expiresAt: invite.expiresAt ? invite.expiresAt.toISOString() : null,
-      hiddenGuestsCount: parseEmails(row.hiddenGuestsJson).length,
+      hiddenGuestsCount: parseHiddenGuests(row.hiddenGuestsJson).length,
       url: pending ? inviteUrl(base, invite.tokenEnc) : null,
       availabilityLabel: row.schedule?.isOneTime
         ? 'Custom hours'
@@ -598,7 +596,7 @@ const NOT_EDITABLE = 'This invitation has already been booked and can no longer 
 export async function updateOneTimeLink(
   userId: string,
   eventTypeId: string,
-  input: OneTimeLinkInput,
+  input: OneTimeLinkServiceInput,
   now: Date = new Date(),
 ): Promise<void> {
   const et = await loadOwned(userId, eventTypeId, now);

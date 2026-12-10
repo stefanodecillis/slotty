@@ -26,6 +26,7 @@ import { computeSlots } from '@/lib/scheduling/compute';
 import { invalidate as invalidateSlotCache } from '@/lib/scheduling/cache';
 import { patchEvent } from '@/lib/google/calendar';
 import { emit } from '@/lib/webhooks/emit';
+import { parseHiddenGuests, type HiddenGuest } from '@/lib/hidden-guests';
 
 export interface RescheduleBookingArgs {
   bookingId: string;
@@ -68,6 +69,8 @@ async function assertSlotAvailable(
   startAt: Date,
   bookerTz: string,
   bookingId: string,
+  extraHiddenGuests: readonly HiddenGuest[],
+  excludeInterval: { start: Date; end: Date },
 ): Promise<void> {
   const owner = await db.user.findUnique({ where: { id: ownerId } });
   if (!owner) throw new SlotUnavailableError();
@@ -82,6 +85,8 @@ async function assertSlotAvailable(
     bookerTz,
     noCache: true,
     excludeBookingId: bookingId,
+    extraHiddenGuests,
+    excludeInterval,
   });
   const targetIso = startAt.toISOString();
   for (const day of slots.days) {
@@ -99,7 +104,10 @@ export async function rescheduleBooking(
 
   const booking = await db.booking.findUnique({
     where: { id: bookingId },
-    include: { eventType: { include: { questions: { orderBy: { position: 'asc' } } } } },
+    include: {
+      eventType: { include: { questions: { orderBy: { position: 'asc' } } } },
+      invite: { select: { hiddenGuestsJson: true } },
+    },
   });
   if (!booking) throw new BookingNotFoundError();
   if (booking.status === 'cancelled') throw new BookingAlreadyCancelledError();
@@ -126,6 +134,8 @@ export async function rescheduleBooking(
     newStart,
     booking.bookerTimezone,
     booking.id,
+    parseHiddenGuests(booking.invite?.hiddenGuestsJson),
+    { start: booking.startAt, end: booking.endAt },
   );
 
   const previousStart = booking.startAt;

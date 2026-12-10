@@ -29,7 +29,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { GuestChipInput } from '@/components/ui/guest-chip-input';
+import { HiddenGuestsInput } from '@/components/admin/hidden-guests-input';
+import type { HiddenGuest } from '@/lib/hidden-guests';
 import { copyToClipboard } from '@/lib/clipboard';
 import {
   createInvite,
@@ -48,13 +49,19 @@ interface Props {
    * understands the merge behaviour.
    */
   eventTypeHiddenGuestsCount?: number;
+  /** Destination Google account ID of the parent event type (for calendar availability checks). */
+  destinationAccountId?: string;
 }
 
-export function InviteLinksPanel({ eventTypeId, eventTypeHiddenGuestsCount = 0 }: Props) {
+export function InviteLinksPanel({
+  eventTypeId,
+  eventTypeHiddenGuestsCount = 0,
+  destinationAccountId,
+}: Props) {
   const queryClient = useQueryClient();
   const [generateOpen, setGenerateOpen] = useState(false);
   const [note, setNote] = useState('');
-  const [hiddenGuests, setHiddenGuests] = useState<string[]>([]);
+  const [hiddenGuests, setHiddenGuests] = useState<HiddenGuest[]>([]);
   const [createdInvite, setCreatedInvite] = useState<CreatedInvite | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -64,7 +71,7 @@ export function InviteLinksPanel({ eventTypeId, eventTypeHiddenGuestsCount = 0 }
   });
 
   const createMutation = useMutation({
-    mutationFn: (vars: { note?: string; hiddenGuests?: string[] }) =>
+    mutationFn: (vars: { note?: string; hiddenGuests?: HiddenGuest[] }) =>
       createInvite(eventTypeId, {
         ...(vars.note ? { note: vars.note } : {}),
         ...(vars.hiddenGuests && vars.hiddenGuests.length ? { hiddenGuests: vars.hiddenGuests } : {}),
@@ -196,19 +203,21 @@ export function InviteLinksPanel({ eventTypeId, eventTypeHiddenGuestsCount = 0 }
 
               <div className="flex flex-col gap-2">
                 <Label htmlFor="invite-hidden-guests">Extra hidden guests for this link</Label>
-                <GuestChipInput
+                <HiddenGuestsInput
                   id="invite-hidden-guests"
                   value={hiddenGuests}
                   onChange={setHiddenGuests}
                   max={20}
-                  placeholder="extra-cc@example.com"
+                  placeholder="colleague@yourcompany.com"
+                  destinationAccountId={destinationAccountId}
                 />
                 <p className="text-xs text-muted-foreground">
                   Added on top of any defaults from the event type
                   {eventTypeHiddenGuestsCount > 0
                     ? ` (${eventTypeHiddenGuestsCount} already configured)`
                     : ''}
-                  . The booker never sees them.
+                  . Required guests also hide conflicting slots when their Google Calendar is
+                  accessible.
                 </p>
               </div>
 

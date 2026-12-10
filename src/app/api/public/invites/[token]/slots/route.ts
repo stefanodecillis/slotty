@@ -23,6 +23,7 @@ import { getClientIp } from '@/lib/http/client-ip';
 import { computeSlots, validateSlotsWindow } from '@/lib/scheduling/compute';
 import { consume } from '@/lib/ratelimit';
 import { resolveInviteByRawToken } from '@/lib/booking/invite';
+import { parseHiddenGuests } from '@/lib/hidden-guests';
 
 export const dynamic = 'force-dynamic';
 
@@ -107,6 +108,7 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
     from: new Date(fromMs),
     to: new Date(toMs),
     bookerTz: tz,
+    extraHiddenGuests: parseHiddenGuests(resolved.invite?.hiddenGuestsJson),
   });
 
   return NextResponse.json(result, {

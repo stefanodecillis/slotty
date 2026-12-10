@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { timezoneSchema, weeklyRulesSchema } from '@/lib/availability/validators';
 import { LOCATION_KINDS } from '@/lib/eventtype/validator';
+import { hiddenGuestsInputSchema } from '@/lib/hidden-guests';
 import {
   groupPollSettingsSchema,
   MAX_POLL_WINDOW_DAYS,
@@ -70,7 +71,7 @@ export const oneTimeLinkInputSchema = z
     // Bookings land on this account's primary calendar.
     destinationAccountId: z.string().min(1),
     availability: oneTimeAvailabilitySchema.default({ kind: 'schedule' }),
-    hiddenGuests: z.array(z.string().trim().toLowerCase().email().max(320)).max(20).default([]),
+    hiddenGuests: hiddenGuestsInputSchema,
     note: z.string().trim().max(200).nullable().optional(),
     expiresAt: z.string().datetime().nullable().optional(),
     descriptionMd: z.string().max(5000).nullable().optional(),
