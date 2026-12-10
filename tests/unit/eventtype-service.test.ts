@@ -394,7 +394,10 @@ describe('hiddenGuests round-trip', () => {
 
     const row = await db.eventType.findUniqueOrThrow({ where: { id: created.id } });
     const parsed = parseHiddenGuests(row.hiddenGuestsJson);
-    expect(parsed).toEqual(['ops@example.com', 'cto@example.com']);
+    expect(parsed).toEqual([
+      { email: 'ops@example.com', optional: false },
+      { email: 'cto@example.com', optional: false },
+    ]);
   });
 
   it('updates the stored hidden guests list on update', async () => {
@@ -428,7 +431,10 @@ describe('hiddenGuests round-trip', () => {
     );
 
     const row = await db.eventType.findUniqueOrThrow({ where: { id: created.id } });
-    expect(parseHiddenGuests(row.hiddenGuestsJson)).toEqual(['b@example.com', 'c@example.com']);
+    expect(parseHiddenGuests(row.hiddenGuestsJson)).toEqual([
+      { email: 'b@example.com', optional: false },
+      { email: 'c@example.com', optional: false },
+    ]);
   });
 
   it('preserves hidden guests on duplicate', async () => {
@@ -452,7 +458,39 @@ describe('hiddenGuests round-trip', () => {
 
     const dup = await duplicateEventType(created.id, user.id);
     const row = await db.eventType.findUniqueOrThrow({ where: { id: dup.id } });
-    expect(parseHiddenGuests(row.hiddenGuestsJson)).toEqual(['copyme@example.com']);
+    expect(parseHiddenGuests(row.hiddenGuestsJson)).toEqual([
+      { email: 'copyme@example.com', optional: false },
+    ]);
+  });
+
+  it('persists optional flag and lets required win on duplicate emails', async () => {
+    const { createEventType, parseHiddenGuests } = await import('@/lib/eventtype/service');
+    const { db } = await import('@/lib/db');
+
+    const user = await createTestUser();
+    const account = await createTestAccount(user.id);
+    const calendar = await createTestCalendar(account.id);
+
+    const created = await createEventType(
+      user.id,
+      makeInput({
+        destinationAccountId: account.id,
+        destinationCalendarId: calendar.id,
+        hiddenGuests: [
+          { email: 'colleague@felt.com', optional: false },
+          { email: 'fyi@felt.com', optional: true },
+          { email: 'FYI@felt.com', optional: false },
+          { email: 'notes@felt.com', optional: true },
+        ],
+      }),
+    );
+
+    const row = await db.eventType.findUniqueOrThrow({ where: { id: created.id } });
+    expect(parseHiddenGuests(row.hiddenGuestsJson)).toEqual([
+      { email: 'colleague@felt.com', optional: false },
+      { email: 'fyi@felt.com', optional: false },
+      { email: 'notes@felt.com', optional: true },
+    ]);
   });
 });
 

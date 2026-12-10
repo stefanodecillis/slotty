@@ -17,6 +17,11 @@ import { requireUser } from '@/lib/auth/session';
 import { db } from '@/lib/db';
 import { generateToken } from '@/lib/crypto';
 import { getPublicUrlForBrand } from '@/lib/brand/domain';
+import {
+  hiddenGuestsInputSchema,
+  parseHiddenGuests,
+  serializeHiddenGuests,
+} from '@/lib/hidden-guests';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,25 +40,7 @@ interface InviteListItem {
 }
 
 function parseHiddenGuestsCount(json: string | null | undefined): number {
-  if (!json) return 0;
-  try {
-    const parsed = JSON.parse(json) as unknown;
-    return Array.isArray(parsed) ? parsed.length : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function canonicalizeEmails(emails: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of emails) {
-    const e = raw.trim().toLowerCase();
-    if (!e || seen.has(e)) continue;
-    seen.add(e);
-    out.push(e);
-  }
-  return out;
+  return parseHiddenGuests(json).length;
 }
 
 function deriveStatus(
@@ -114,10 +101,8 @@ const createSchema = z.object({
   expiresAt: z.string().datetime().optional(),
   // Silent attendees attached to the booking this invite produces. Booker
   // never sees them in the form; server merges into Booking.additional_guests_json.
-  hiddenGuests: z
-    .array(z.string().trim().toLowerCase().email().max(320))
-    .max(20)
-    .optional(),
+  // Required guests also hide colliding slots when their Google Calendar is readable.
+  hiddenGuests: hiddenGuestsInputSchema.optional(),
 });
 
 async function postHandler(req: NextRequest, { params }: RouteContext): Promise<Response> {
@@ -150,14 +135,15 @@ async function postHandler(req: NextRequest, { params }: RouteContext): Promise<
   }
 
   const { token: rawToken, hash } = generateToken(32);
-  const hiddenGuests = canonicalizeEmails(parsed.data.hiddenGuests ?? []);
+  const hiddenGuestsJson = serializeHiddenGuests(parsed.data.hiddenGuests ?? []);
+  const hiddenGuestsCount = parseHiddenGuests(hiddenGuestsJson).length;
   const invite = await db.bookingInvite.create({
     data: {
       eventTypeId: eventType.id,
       tokenHash: hash,
       note: parsed.data.note ?? null,
       expiresAt: parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null,
-      hiddenGuestsJson: JSON.stringify(hiddenGuests),
+      hiddenGuestsJson,
     },
   });
 
@@ -172,7 +158,7 @@ async function postHandler(req: NextRequest, { params }: RouteContext): Promise<
       note: invite.note,
       createdAt: invite.createdAt.toISOString(),
       expiresAt: invite.expiresAt ? invite.expiresAt.toISOString() : null,
-      hiddenGuestsCount: hiddenGuests.length,
+      hiddenGuestsCount,
     },
     { status: 201 },
   );

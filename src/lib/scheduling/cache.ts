@@ -28,6 +28,7 @@ export function makeKey(parts: {
   toMs: number;
   tz: string;
   busyMaxUpdatedAtMs: number;
+  guestKey?: string;
 }): string {
   return [
     parts.eventTypeId,
@@ -35,6 +36,7 @@ export function makeKey(parts: {
     parts.toMs,
     parts.tz,
     parts.busyMaxUpdatedAtMs,
+    parts.guestKey ?? '',
   ].join('|');
 }
 

@@ -127,6 +127,7 @@ export default async function EditEventTypePage({ params }: PageProps) {
       <InviteLinksPanel
         eventTypeId={eventType.id}
         eventTypeHiddenGuestsCount={parseHiddenGuests(eventType.hiddenGuestsJson).length}
+        destinationAccountId={eventType.destinationAccountId}
       />
     </div>
   );

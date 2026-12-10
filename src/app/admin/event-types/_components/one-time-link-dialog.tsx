@@ -44,6 +44,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { GuestChipInput } from '@/components/ui/guest-chip-input';
+import { HiddenGuestsInput } from '@/components/admin/hidden-guests-input';
+import type { HiddenGuest } from '@/lib/hidden-guests';
 import { copyToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils/cn';
 import {
@@ -122,7 +124,7 @@ interface FormState {
   customTimezone: string;
   customRules: RuleData[];
   customOverrides: Map<string, OverrideEntry>;
-  hiddenGuests: string[];
+  hiddenGuests: HiddenGuest[];
   note: string;
   expiry: ExpiryChoice;
   descriptionMd: string;
@@ -974,15 +976,17 @@ function InvitationForm({
 
       <div className="grid gap-2">
         <Label htmlFor="ot-hidden-guests">Always invite (hidden from booker)</Label>
-        <GuestChipInput
+        <HiddenGuestsInput
           id="ot-hidden-guests"
           value={form.hiddenGuests}
           onChange={(v) => set('hiddenGuests', v)}
           max={20}
-          placeholder="cc@yourcompany.com"
+          placeholder="colleague@yourcompany.com"
+          destinationAccountId={form.accountId}
         />
         <p className="text-xs text-muted-foreground">
-          Optional. Added as attendees on the booking. The booker never sees them.
+          Optional. Added silently as attendees. Required guests hide conflicting slots when their
+          Google Calendar is accessible; optional guests won&apos;t block slots.
         </p>
       </div>
 

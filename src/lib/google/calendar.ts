@@ -330,3 +330,135 @@ export async function stopWatch(
     },
   });
 }
+
+export interface FreeBusyCalendarResult {
+  /** True when at least one chunk returned busy intervals without an access/lookup error. */
+  accessible: boolean;
+  busy: Array<{ start: Date; end: Date }>;
+  /** First error reason reported by Google (e.g. "notFound", "groupTooBig"), if any. */
+  errorReason?: string;
+  /** True when some chunks succeeded and at least one chunk returned a per-calendar error. */
+  partialError?: boolean;
+}
+
+export interface QueryFreeBusyOpts {
+  /** Per-request HTTP timeout in milliseconds. Defaults to 4000ms. */
+  timeoutMs?: number;
+}
+
+/**
+ * Google's `freebusy.query` caps a single time range at ~2 months. Slotty's
+ * slot window can reach 90 days, so larger ranges are sliced into 45-day
+ * chunks and queried in parallel.
+ */
+const FREEBUSY_CHUNK_MS = 45 * 24 * 60 * 60 * 1000;
+const DEFAULT_FREEBUSY_TIMEOUT_MS = 4_000;
+
+/**
+ * Query Google Calendar `freebusy.query` for one or more calendar IDs (email
+ * addresses) using a connected owner account.
+ *
+ * Works for any calendar the connected account can see — including same-domain
+ * Google Workspace colleagues whose calendars share Free/Busy visibility and
+ * explicitly shared external calendars. Inaccessible calendars do not fail the
+ * batch: they are returned with `accessible: false` and `errorReason`.
+ */
+export async function queryFreeBusy(
+  accountId: string,
+  calendarIds: readonly string[],
+  timeMin: Date,
+  timeMax: Date,
+  opts: QueryFreeBusyOpts = {},
+): Promise<Record<string, FreeBusyCalendarResult>> {
+  const uniqueIds = Array.from(
+    new Set(calendarIds.map((id) => id.trim().toLowerCase()).filter(Boolean)),
+  ).slice(0, 50);
+  if (uniqueIds.length === 0 || timeMax.getTime() <= timeMin.getTime()) {
+    return {};
+  }
+
+  const chunks: Array<{ start: Date; end: Date }> = [];
+  let cursor = timeMin.getTime();
+  const endMs = timeMax.getTime();
+  while (cursor < endMs) {
+    const chunkEnd = Math.min(cursor + FREEBUSY_CHUNK_MS, endMs);
+    chunks.push({ start: new Date(cursor), end: new Date(chunkEnd) });
+    cursor = chunkEnd;
+  }
+
+  const timeout = opts.timeoutMs ?? DEFAULT_FREEBUSY_TIMEOUT_MS;
+
+  const chunkResults = await Promise.all(
+    chunks.map((chunk) =>
+      withAuthRetry(accountId, async (cal) => {
+        const { data } = await cal.freebusy.query(
+          {
+            requestBody: {
+              timeMin: chunk.start.toISOString(),
+              timeMax: chunk.end.toISOString(),
+              items: uniqueIds.map((id) => ({ id })),
+              calendarExpansionMax: 50,
+              groupExpansionMax: 1,
+            },
+          },
+          { timeout },
+        );
+        return data.calendars ?? {};
+      }),
+    ),
+  );
+
+  const out: Record<string, FreeBusyCalendarResult> = {};
+  const anySucceeded = new Set<string>();
+  const anyErrored = new Set<string>();
+  for (const id of uniqueIds) {
+    out[id] = { accessible: false, busy: [] };
+  }
+
+  for (const calendarsMap of chunkResults) {
+    // Normalize Google's response keys to lowercase for safe lookup.
+    const lowered = new Map<string, calendar_v3.Schema$FreeBusyCalendar>();
+    for (const [key, val] of Object.entries(calendarsMap)) {
+      lowered.set(key.toLowerCase(), val);
+    }
+
+    for (const id of uniqueIds) {
+      const target = out[id]!;
+      const entry = lowered.get(id);
+      if (!entry) {
+        anyErrored.add(id);
+        target.errorReason ??= 'notFound';
+        continue;
+      }
+      if (entry.errors && entry.errors.length > 0) {
+        anyErrored.add(id);
+        target.errorReason ??= entry.errors[0]?.reason ?? 'unknown';
+        continue;
+      }
+      anySucceeded.add(id);
+      for (const b of entry.busy ?? []) {
+        if (!b.start || !b.end) continue;
+        const start = new Date(b.start);
+        const end = new Date(b.end);
+        if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
+          continue;
+        }
+        target.busy.push({ start, end });
+      }
+    }
+  }
+
+  for (const id of uniqueIds) {
+    const target = out[id]!;
+    if (anySucceeded.has(id)) {
+      target.accessible = true;
+      if (anyErrored.has(id)) {
+        target.partialError = true;
+      } else {
+        target.errorReason = undefined;
+      }
+    }
+  }
+
+  return out;
+}

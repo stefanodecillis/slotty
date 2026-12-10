@@ -18,7 +18,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
-import { GuestChipInput } from '@/components/ui/guest-chip-input';
+import { HiddenGuestsInput } from '@/components/admin/hidden-guests-input';
+import type { HiddenGuest } from '@/lib/hidden-guests';
 import { toast } from 'sonner';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { QUESTION_KINDS } from '@/lib/eventtype/validator';
@@ -87,7 +88,7 @@ export interface EventTypeFormValues {
   redirectUrl: string;
   password: string;
   sendReminders: boolean;
-  hiddenGuests: string[];
+  hiddenGuests: HiddenGuest[];
   questions: QuestionFormValue[];
 }
 
@@ -1073,19 +1074,22 @@ export function EventTypeForm({
               )}
             </div>
 
-            {/* Silent / "hidden" guests: cc list the owner attaches to every booking
+            {/* Silent / "hidden" guests: pre-invited attendees attached to every booking
                 without exposing the addresses to the booker on the form. */}
             <div className="grid gap-2">
               <Label htmlFor="hiddenGuests">Always invite (hidden from booker)</Label>
-              <GuestChipInput
+              <HiddenGuestsInput
                 id="hiddenGuests"
                 value={values.hiddenGuests}
                 onChange={(next) => set('hiddenGuests', next)}
                 max={20}
-                placeholder="cc@yourcompany.com"
+                placeholder="colleague@yourcompany.com"
+                destinationAccountId={values.destinationAccountId}
               />
               <p className="text-xs text-muted-foreground">
-                These addresses are added as attendees to every booking on this event type. The booker never sees them in the booking form.
+                Added silently as attendees on every booking. Required guests also hide conflicting
+                slots when their Google Calendar is accessible; optional guests are invited as
+                optional without blocking slots.
               </p>
             </div>
 

@@ -23,6 +23,7 @@ import { db } from '@/lib/db';
 import { resolveInviteByRawToken } from '@/lib/booking/invite';
 import { questionOptions } from '@/lib/booking/answers';
 import { computeSlots } from '@/lib/scheduling/compute';
+import { parseHiddenGuests, type HiddenGuest } from '@/lib/hidden-guests';
 import { getPublicUrlForBrand } from '@/lib/brand/domain';
 import { getFinalizedPollMeeting, pollWindow } from '@/lib/group-poll/service';
 import { MAX_POLL_PARTICIPANTS, MAX_POLL_RANGES } from '@/lib/group-poll/validator';
@@ -219,9 +220,10 @@ async function slotPage(args: {
   from: Date;
   to: Date;
   now: Date;
+  extraHiddenGuests?: readonly HiddenGuest[];
   pageUrl: (from: string) => string;
 }): Promise<NonNullable<AgentLinkDescriptor['availability']>> {
-  const { eventType, owner, tz, from, to, now } = args;
+  const { eventType, owner, tz, from, to, now, extraHiddenGuests } = args;
   // The engine clips availability at `from` before fitting buffers, which
   // would drop a page's first slots when there's a before-buffer. Compute
   // from a day earlier and cut at the cursor instead.
@@ -235,6 +237,7 @@ async function slotPage(args: {
           to,
           bookerTz: tz,
           now,
+          extraHiddenGuests,
         })
       : { days: [] };
   const all = result.days.flatMap((d) => d.slots).filter((s) => s.startUtc >= fromIso);
@@ -696,6 +699,7 @@ export async function describeInviteLink(
       from,
       to: new Date(from.getTime() + DESCRIPTOR_DAYS * DAY_MS),
       now,
+      extraHiddenGuests: parseHiddenGuests(resolved.invite?.hiddenGuestsJson),
       pageUrl: (next) => withQuery(descriptorUrl, { tz: opts.tz, from: next }),
     });
     return {
@@ -738,6 +742,7 @@ export async function describeInviteLink(
     from,
     to: window.to,
     now,
+    extraHiddenGuests: parseHiddenGuests(resolved.invite?.hiddenGuestsJson),
     pageUrl: (next) => withQuery(descriptorUrl, { tz: opts.tz, from: next }),
   });
   const pollUrl = `${base}/api/public/polls/${enc}`;

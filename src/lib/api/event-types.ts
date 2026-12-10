@@ -1,4 +1,5 @@
 import { http } from './http';
+import type { HiddenGuest } from '@/lib/hidden-guests';
 import type { OneTimeLinkDetail, OneTimeLinkListItem } from '@/lib/one-time/service';
 
 // ─────────────────────────────────────────────────────────────
@@ -51,7 +52,7 @@ export interface EventTypeUpsertPayload {
   redirectUrl: string | null;
   password: string | null;
   sendReminders: boolean;
-  hiddenGuests: string[];
+  hiddenGuests: HiddenGuest[];
   questions: EventTypeQuestionPayload[];
 }
 
@@ -144,7 +145,7 @@ export function listInvites(eventTypeId: string): Promise<{ invites: InviteListI
 
 export function createInvite(
   eventTypeId: string,
-  payload: { note?: string; expiresAt?: string; hiddenGuests?: string[] } = {},
+  payload: { note?: string; expiresAt?: string; hiddenGuests?: HiddenGuest[] } = {},
 ): Promise<CreatedInvite> {
   return http(`/api/admin/event-types/${eventTypeId}/invites`, {
     method: 'POST',

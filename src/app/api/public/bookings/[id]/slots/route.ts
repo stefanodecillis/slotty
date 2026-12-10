@@ -16,6 +16,7 @@ import { getClientIp } from '@/lib/http/client-ip';
 import { computeSlots, validateSlotsWindow } from '@/lib/scheduling/compute';
 import { consume } from '@/lib/ratelimit';
 import { verifyBookingToken } from '@/lib/booking/tokens';
+import { parseHiddenGuests } from '@/lib/hidden-guests';
 
 export const dynamic = 'force-dynamic';
 
@@ -68,7 +69,10 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
 
   const booking = await db.booking.findUnique({
     where: { id: params.id },
-    include: { eventType: { include: { user: true } } },
+    include: {
+      eventType: { include: { user: true } },
+      invite: { select: { hiddenGuestsJson: true } },
+    },
   });
   // Same answer for a missing booking and a wrong token.
   if (!booking || verifyBookingToken(booking, url.searchParams.get('t') ?? '') !== 'reschedule') {
@@ -86,6 +90,8 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
     to: new Date(toMs),
     bookerTz: tz,
     excludeBookingId: booking.id,
+    extraHiddenGuests: parseHiddenGuests(booking.invite?.hiddenGuestsJson),
+    excludeInterval: { start: booking.startAt, end: booking.endAt },
   });
 
   return NextResponse.json(result, {

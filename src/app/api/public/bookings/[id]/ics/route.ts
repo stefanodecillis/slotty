@@ -13,6 +13,11 @@ import { generateIcs } from '@/lib/ics';
 import { verifyBookingToken } from '@/lib/booking/tokens';
 import { getClientIp } from '@/lib/http/client-ip';
 import { consume } from '@/lib/ratelimit';
+import {
+  mergeHiddenGuests,
+  optionalHiddenGuestEmailSet,
+  parseHiddenGuests,
+} from '@/lib/hidden-guests';
 
 export const dynamic = 'force-dynamic';
 
@@ -49,7 +54,17 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
 
   const booking = await db.booking.findUnique({
     where: { id: params.id },
-    include: { eventType: { select: { title: true } }, googleAccount: { select: { googleUserEmail: true } } },
+    include: {
+      eventType: { select: { title: true, hiddenGuestsJson: true } },
+      googleAccount: { select: { googleUserEmail: true } },
+      invite: { select: { hiddenGuestsJson: true } },
+      history: {
+        where: { action: 'created' },
+        orderBy: { createdAt: 'asc' },
+        take: 1,
+        select: { payloadJson: true },
+      },
+    },
   });
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   if (!verifyBookingToken(booking, token)) {
@@ -64,6 +79,35 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
     additionalGuests = [];
   }
 
+  // Prefer the exact optional-guest snapshot recorded at booking creation so
+  // ICS matches Google Calendar even when the booker typed an optional hidden
+  // guest (promoting them to required) or the admin later edited the event type.
+  let snapshotOptionalEmails: Set<string> | null = null;
+  const createdPayloadRaw = booking.history[0]?.payloadJson;
+  if (createdPayloadRaw) {
+    try {
+      const parsed = JSON.parse(createdPayloadRaw) as { optionalGuestEmails?: unknown };
+      if (Array.isArray(parsed.optionalGuestEmails)) {
+        snapshotOptionalEmails = new Set(
+          parsed.optionalGuestEmails
+            .filter((e): e is string => typeof e === 'string')
+            .map((e) => e.trim().toLowerCase()),
+        );
+      }
+    } catch {
+      snapshotOptionalEmails = null;
+    }
+  }
+
+  const optionalGuestEmails =
+    snapshotOptionalEmails ??
+    optionalHiddenGuestEmailSet(
+      mergeHiddenGuests(
+        parseHiddenGuests(booking.eventType.hiddenGuestsJson),
+        parseHiddenGuests(booking.invite?.hiddenGuestsJson),
+      ),
+    );
+
   const ics = generateIcs({
     uid: booking.id,
     summary: booking.eventType.title,
@@ -74,7 +118,12 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
     organizer: { email: booking.googleAccount.googleUserEmail },
     attendees: [
       { email: booking.bookerEmail, name: booking.bookerName, partstat: 'ACCEPTED' },
-      ...additionalGuests.map((email) => ({ email })),
+      ...additionalGuests.map((email) => ({
+        email,
+        ...(optionalGuestEmails.has(email.trim().toLowerCase())
+          ? { role: 'OPT-PARTICIPANT' as const }
+          : {}),
+      })),
     ],
     sequence: 0,
     status: booking.status === 'cancelled' ? 'CANCELLED' : 'CONFIRMED',
