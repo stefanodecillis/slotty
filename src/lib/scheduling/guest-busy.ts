@@ -167,6 +167,7 @@ interface ResolvedGuestState {
   reason?: string;
   intervals: Interval[];
   hadTransportError: boolean;
+  hadPartialError: boolean;
 }
 
 /**
@@ -190,6 +191,7 @@ async function resolveGuestsAcrossAccounts(
       accessible: false,
       intervals: [],
       hadTransportError: false,
+      hadPartialError: false,
     });
     plans.set(email, rankAccountsForEmail(email, accounts, preferredAccountId));
   }
@@ -227,6 +229,7 @@ async function resolveGuestsAcrossAccounts(
               state.viaAccountEmail = account.googleUserEmail;
               state.reason = undefined;
               state.hadTransportError = false;
+              state.hadPartialError = Boolean(entry.partialError);
               state.intervals = entry.busy.map((b) => ({
                 start: b.start.getTime(),
                 end: b.end.getTime(),
@@ -316,9 +319,11 @@ export async function getGuestBusyIntervals(args: GetGuestBusyArgs): Promise<Int
   const allIntervals: Interval[] = [];
   let anySucceeded = false;
   let anyTransportError = false;
+  let anyPartialError = false;
   for (const state of resolved.values()) {
     if (state.hadTransportError) anyTransportError = true;
     else anySucceeded = true;
+    if (state.hadPartialError) anyPartialError = true;
     if (state.accessible) {
       for (const iv of state.intervals) allIntervals.push(iv);
     }
@@ -331,7 +336,7 @@ export async function getGuestBusyIntervals(args: GetGuestBusyArgs): Promise<Int
   }
 
   const merged = mergeIntervals(allIntervals);
-  if (!args.noCache && !anyTransportError) {
+  if (!args.noCache && !anyTransportError && !anyPartialError) {
     setCacheEntry(cacheKey, merged);
   }
 

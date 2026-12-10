@@ -22,9 +22,10 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { randomBytes } from 'node:crypto';
 import { DateTime } from 'luxon';
-import type { calendar_v3 } from 'googleapis';
+import { google, type calendar_v3 } from 'googleapis';
 
 import * as gcal from '@/lib/google/calendar';
+import * as gclient from '@/lib/google/client';
 import { computeSlots } from '@/lib/scheduling/compute';
 import { invalidate as invalidateSlotCache } from '@/lib/scheduling/cache';
 import {
@@ -578,6 +579,8 @@ describe('createBooking, rescheduleBooking & ICS with required/optional guests',
     const ics = (await res.text()).replace(/\r\n /g, '');
     expect(ics).toContain('ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:optional@felt.com');
     expect(ics).toContain('ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:required@felt.com');
+    // Booker-typed email promoted an optional hidden guest to required in ICS too.
+    expect(ics).toContain('ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:promoted@felt.com');
   });
 
   it('subtracts the existing booking span on reschedule so shifting by 30m does not self-collide on a colleague calendar', async () => {
@@ -739,5 +742,103 @@ describe('checkGuestCalendarAccess & one-time link optional persistence', () => 
         bookerTimezone: 'UTC',
       }),
     ).rejects.toThrow(BookingError);
+  });
+
+  it('preserves earlier chunk busy intervals when a later chunk returns a per-calendar error', async () => {
+    const { workAccount } = await seedTwoAccounts();
+
+    const rangeStart = new Date('2026-06-01T00:00:00Z');
+    // 70-day range → split into two chunks (days 0..45 and 45..70).
+    const rangeEnd = new Date(rangeStart.getTime() + 70 * 24 * 60 * 60 * 1000);
+    const chunk1BusyStart = new Date('2026-06-10T10:00:00Z');
+    const chunk1BusyEnd = new Date('2026-06-10T11:00:00Z');
+
+    const authSpy = spyOn(gclient, 'getAuthedClient').mockResolvedValue({} as never);
+    let chunkCall = 0;
+    const calSpy = spyOn(google, 'calendar').mockReturnValue({
+      freebusy: {
+        query: async () => {
+          chunkCall += 1;
+          if (chunkCall === 1) {
+            return {
+              data: {
+                calendars: {
+                  'colleague@felt.com': {
+                    busy: [
+                      {
+                        start: chunk1BusyStart.toISOString(),
+                        end: chunk1BusyEnd.toISOString(),
+                      },
+                    ],
+                  },
+                },
+              },
+            };
+          }
+          // Second chunk returns a per-calendar error.
+          return {
+            data: {
+              calendars: {
+                'colleague@felt.com': {
+                  errors: [{ domain: 'global', reason: 'backendError' }],
+                  busy: [],
+                },
+              },
+            },
+          };
+        },
+      },
+    } as never);
+    cleanups.push(() => {
+      authSpy.mockRestore();
+      calSpy.mockRestore();
+    });
+
+    const res = await gcal.queryFreeBusy(
+      workAccount.id,
+      ['colleague@felt.com'],
+      rangeStart,
+      rangeEnd,
+    );
+
+    expect(chunkCall).toBe(2);
+    expect(res['colleague@felt.com']).toEqual({
+      accessible: true,
+      partialError: true,
+      errorReason: 'backendError',
+      busy: [{ start: chunk1BusyStart, end: chunk1BusyEnd }],
+    });
+
+    // Also verify getGuestBusyIntervals returns those intervals without caching partial errors.
+    let fbCalls = 0;
+    const fbSpy = spyOn(gcal, 'queryFreeBusy').mockImplementation(async () => {
+      fbCalls += 1;
+      return {
+        'colleague@felt.com': {
+          accessible: true,
+          partialError: true,
+          errorReason: 'backendError',
+          busy: [{ start: chunk1BusyStart, end: chunk1BusyEnd }],
+        },
+      };
+    });
+    cleanups.push(() => fbSpy.mockRestore());
+
+    const first = await getGuestBusyIntervals({
+      emails: ['colleague@felt.com'],
+      preferredAccountId: workAccount.id,
+      from: rangeStart,
+      to: rangeEnd,
+    });
+    const second = await getGuestBusyIntervals({
+      emails: ['colleague@felt.com'],
+      preferredAccountId: workAccount.id,
+      from: rangeStart,
+      to: rangeEnd,
+    });
+    expect(first).toEqual([{ start: chunk1BusyStart.getTime(), end: chunk1BusyEnd.getTime() }]);
+    expect(second).toEqual([{ start: chunk1BusyStart.getTime(), end: chunk1BusyEnd.getTime() }]);
+    // Second call retried because the partialError result was not cached.
+    expect(fbCalls).toBe(2);
   });
 });

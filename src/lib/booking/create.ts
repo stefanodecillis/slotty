@@ -643,6 +643,7 @@ export async function createBooking(input: CreateBookingInput): Promise<CreatedB
         endAt: endAt.toISOString(),
         bookerEmail: input.bookerEmail,
         needsSync,
+        optionalGuestEmails: Array.from(optionalGuestEmails),
         ...(input.via ? { via: input.via } : {}),
       }),
       actor: 'booker',

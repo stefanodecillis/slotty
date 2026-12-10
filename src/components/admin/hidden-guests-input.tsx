@@ -16,7 +16,7 @@
  * whether Slotty can read each colleague's calendar.
  */
 import { useEffect, useRef, useState } from 'react';
-import { CalendarCheck2, CalendarX2, Loader2, X } from 'lucide-react';
+import { CalendarCheck2, CalendarX2, Loader2, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { emailLooksValid } from '@/components/ui/guest-chip-input';
@@ -38,7 +38,8 @@ interface HiddenGuestsInputProps {
 
 type CheckStatus =
   | { state: 'checking' }
-  | { state: 'done'; result: GuestCalendarCheckResult };
+  | { state: 'done'; result: GuestCalendarCheckResult }
+  | { state: 'error' };
 
 export function HiddenGuestsInput({
   value,
@@ -50,6 +51,7 @@ export function HiddenGuestsInput({
 }: HiddenGuestsInputProps) {
   const [draft, setDraft] = useState('');
   const [statuses, setStatuses] = useState<Record<string, CheckStatus>>({});
+  const [retryNonce, setRetryNonce] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const lastAccountRef = useRef<string | undefined>(destinationAccountId);
   const statusesRef = useRef<Record<string, CheckStatus>>(statuses);
@@ -80,15 +82,16 @@ export function HiddenGuestsInput({
 
     let cancelled = false;
 
-    setStatuses((prev) => {
-      const next = { ...prev };
-      for (const email of unchecked) {
-        if (!next[email]) next[email] = { state: 'checking' };
-      }
-      return next;
-    });
-
     const timer = setTimeout(() => {
+      if (cancelled) return;
+      setStatuses((prev) => {
+        const next = { ...prev };
+        for (const email of unchecked) {
+          if (!next[email]) next[email] = { state: 'checking' };
+        }
+        return next;
+      });
+
       void checkGuestCalendars({
         emails: unchecked,
         destinationAccountId: destinationAccountId || undefined,
@@ -105,11 +108,11 @@ export function HiddenGuestsInput({
         })
         .catch(() => {
           if (cancelled) return;
-          // Clear checking spinners on transient errors without noisy toasts.
+          // Mark failed emails so the admin can retry with one click.
           setStatuses((prev) => {
             const next = { ...prev };
             for (const email of unchecked) {
-              if (next[email]?.state === 'checking') delete next[email];
+              if (next[email]?.state === 'checking') next[email] = { state: 'error' };
             }
             return next;
           });
@@ -119,8 +122,37 @@ export function HiddenGuestsInput({
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      const nextRef = { ...statusesRef.current };
+      for (const email of unchecked) {
+        if (nextRef[email]?.state === 'checking') delete nextRef[email];
+      }
+      statusesRef.current = nextRef;
+      setStatuses((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const email of unchecked) {
+          if (next[email]?.state === 'checking') {
+            delete next[email];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
     };
-  }, [requiredEmailsKey, destinationAccountId]);
+  }, [requiredEmailsKey, destinationAccountId, retryNonce]);
+
+  function retryCheck(email: string) {
+    const key = email.toLowerCase();
+    setStatuses((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    const nextMap = { ...statusesRef.current };
+    delete nextMap[key];
+    statusesRef.current = nextMap;
+    setRetryNonce((n) => n + 1);
+  }
 
   function commitDraft(raw: string): boolean {
     const candidate = raw.trim().replace(/,+$/, '').trim().toLowerCase();
@@ -271,6 +303,16 @@ export function HiddenGuestsInput({
                       <CalendarX2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
                       Calendar unavailable
                     </span>
+                  ) : status?.state === 'error' ? (
+                    <button
+                      type="button"
+                      onClick={() => retryCheck(guest.email)}
+                      className="inline-flex items-center gap-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                      title="Could not check calendar availability. Click to retry."
+                    >
+                      <RefreshCw className="h-3 w-3 shrink-0" aria-hidden />
+                      Check failed · Retry
+                    </button>
                   ) : null}
                 </div>
 

@@ -58,6 +58,12 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
       eventType: { select: { title: true, hiddenGuestsJson: true } },
       googleAccount: { select: { googleUserEmail: true } },
       invite: { select: { hiddenGuestsJson: true } },
+      history: {
+        where: { action: 'created' },
+        orderBy: { createdAt: 'asc' },
+        take: 1,
+        select: { payloadJson: true },
+      },
     },
   });
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 });
@@ -73,12 +79,34 @@ export async function GET(req: NextRequest, { params }: RouteParams): Promise<Re
     additionalGuests = [];
   }
 
-  const optionalGuestEmails = optionalHiddenGuestEmailSet(
-    mergeHiddenGuests(
-      parseHiddenGuests(booking.eventType.hiddenGuestsJson),
-      parseHiddenGuests(booking.invite?.hiddenGuestsJson),
-    ),
-  );
+  // Prefer the exact optional-guest snapshot recorded at booking creation so
+  // ICS matches Google Calendar even when the booker typed an optional hidden
+  // guest (promoting them to required) or the admin later edited the event type.
+  let snapshotOptionalEmails: Set<string> | null = null;
+  const createdPayloadRaw = booking.history[0]?.payloadJson;
+  if (createdPayloadRaw) {
+    try {
+      const parsed = JSON.parse(createdPayloadRaw) as { optionalGuestEmails?: unknown };
+      if (Array.isArray(parsed.optionalGuestEmails)) {
+        snapshotOptionalEmails = new Set(
+          parsed.optionalGuestEmails
+            .filter((e): e is string => typeof e === 'string')
+            .map((e) => e.trim().toLowerCase()),
+        );
+      }
+    } catch {
+      snapshotOptionalEmails = null;
+    }
+  }
+
+  const optionalGuestEmails =
+    snapshotOptionalEmails ??
+    optionalHiddenGuestEmailSet(
+      mergeHiddenGuests(
+        parseHiddenGuests(booking.eventType.hiddenGuestsJson),
+        parseHiddenGuests(booking.invite?.hiddenGuestsJson),
+      ),
+    );
 
   const ics = generateIcs({
     uid: booking.id,

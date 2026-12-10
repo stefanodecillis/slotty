@@ -332,11 +332,13 @@ export async function stopWatch(
 }
 
 export interface FreeBusyCalendarResult {
-  /** True when Google returned busy intervals without an access/lookup error. */
+  /** True when at least one chunk returned busy intervals without an access/lookup error. */
   accessible: boolean;
   busy: Array<{ start: Date; end: Date }>;
   /** First error reason reported by Google (e.g. "notFound", "groupTooBig"), if any. */
   errorReason?: string;
+  /** True when some chunks succeeded and at least one chunk returned a per-calendar error. */
+  partialError?: boolean;
 }
 
 export interface QueryFreeBusyOpts {
@@ -407,8 +409,10 @@ export async function queryFreeBusy(
   );
 
   const out: Record<string, FreeBusyCalendarResult> = {};
+  const anySucceeded = new Set<string>();
+  const anyErrored = new Set<string>();
   for (const id of uniqueIds) {
-    out[id] = { accessible: true, busy: [] };
+    out[id] = { accessible: false, busy: [] };
   }
 
   for (const calendarsMap of chunkResults) {
@@ -422,18 +426,16 @@ export async function queryFreeBusy(
       const target = out[id]!;
       const entry = lowered.get(id);
       if (!entry) {
-        target.accessible = false;
-        target.busy = [];
+        anyErrored.add(id);
         target.errorReason ??= 'notFound';
         continue;
       }
       if (entry.errors && entry.errors.length > 0) {
-        target.accessible = false;
-        target.busy = [];
+        anyErrored.add(id);
         target.errorReason ??= entry.errors[0]?.reason ?? 'unknown';
         continue;
       }
-      if (!target.accessible) continue;
+      anySucceeded.add(id);
       for (const b of entry.busy ?? []) {
         if (!b.start || !b.end) continue;
         const start = new Date(b.start);
@@ -442,6 +444,18 @@ export async function queryFreeBusy(
           continue;
         }
         target.busy.push({ start, end });
+      }
+    }
+  }
+
+  for (const id of uniqueIds) {
+    const target = out[id]!;
+    if (anySucceeded.has(id)) {
+      target.accessible = true;
+      if (anyErrored.has(id)) {
+        target.partialError = true;
+      } else {
+        target.errorReason = undefined;
       }
     }
   }
